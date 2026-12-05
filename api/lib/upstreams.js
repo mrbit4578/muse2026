@@ -4,6 +4,8 @@
 // Only environment variable NAMES are referenced here; never hardcode a key.
 'use strict';
 
+const { chatWithMuse, MuseGatewayError } = require('./muse-gateway');
+
 const DEFAULT_MUSE_MODEL = 'muse-spark-1.3';
 const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 // Muse reasoning models reject these parameters with HTTP 400.
@@ -33,10 +35,6 @@ function baseUrl(name, fallback) {
   return env(name, fallback).replace(/\/+$/, '');
 }
 
-function museGatewayUrl() {
-  return env('MUSE_GATEWAY_URL', 'https://gateway.meta.ai/api/v1/chat');
-}
-
 function metaApiBase() {
   return baseUrl('META_API_BASE_URL', 'https://api.meta.ai/v1');
 }
@@ -52,10 +50,6 @@ function positiveNumber(name, fallback) {
 
 function upstreamTimeoutMs() {
   return positiveNumber('MUSE_UPSTREAM_TIMEOUT_MS', 600000);
-}
-
-function gatewayTimeoutMs() {
-  return positiveNumber('MUSE_GATEWAY_TIMEOUT_MS', 6000);
 }
 
 function isReasoningModel(model) {
@@ -111,20 +105,6 @@ async function readErrorBody(response) {
   }
 }
 
-function pickGatewayText(data) {
-  if (!data) return '';
-  if (typeof data.text === 'string' && data.text.trim()) return data.text;
-  if (typeof data.message === 'string' && data.message.trim()) return data.message;
-  if (data.message && typeof data.message.content === 'string' && data.message.content.trim()) {
-    return data.message.content;
-  }
-  const choice = Array.isArray(data.choices) ? data.choices[0] : null;
-  if (choice && choice.message && typeof choice.message.content === 'string') {
-    return choice.message.content;
-  }
-  return '';
-}
-
 async function tryMuseGateway(options) {
   const account = options.account;
   const cookies = account && account.cookies;
@@ -135,40 +115,21 @@ async function tryMuseGateway(options) {
   if (account.liveVerified === false) {
     return { ok: false, skipped: true, reason: 'Phiên Muse không còn live (cookie hết hạn)' };
   }
+  if (Array.isArray(options.tools) && options.tools.length) {
+    return { ok: false, skipped: true, reason: 'Yêu cầu có tools — phiên Muse không hỗ trợ tool calling' };
+  }
 
-  const cookieString = account.cookieString ||
-    Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join('; ');
-
+  // Muse has no REST chat endpoint: the session talks to the VM gateway over
+  // wss://…/v1/noise (Noise_XX + protobuf). muse-gateway.js owns that transport.
   try {
-    const response = await fetch(museGatewayUrl(), {
-      method: 'POST',
-      headers: {
-        Cookie: cookieString,
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
-      },
-      body: JSON.stringify({
-        messages: options.messages,
-        model: options.model,
-        temperature: options.temperature,
-        top_p: options.top_p
-      }),
-      signal: AbortSignal.timeout(gatewayTimeoutMs())
-    });
-
-    if (!response.ok) {
-      await readErrorBody(response);
-      return { ok: false, status: response.status, reason: `Muse Gateway trả HTTP ${response.status}` };
-    }
-
-    const data = await response.json().catch(() => null);
-    const text = pickGatewayText(data);
-    if (!text) {
+    const result = await chatWithMuse({ account, messages: options.messages });
+    if (!result.text || !result.text.trim()) {
       return { ok: false, reason: 'Muse Gateway không trả nội dung text' };
     }
-    return { ok: true, tier: 1, provider: 'muse-gateway', text };
+    return { ok: true, tier: 1, provider: 'muse-gateway', text: result.text };
   } catch (err) {
-    return { ok: false, reason: `Muse Gateway lỗi: ${describeError(err)}` };
+    const message = err instanceof MuseGatewayError ? err.message : describeError(err);
+    return { ok: false, status: err && err.status, reason: `Muse Gateway: ${message}` };
   }
 }
 

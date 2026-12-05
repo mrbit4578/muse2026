@@ -3,10 +3,10 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { startMockMuseGateway } = require('./mock-muse-gateway');
 
 const PORT = Number(process.env.CONNECT_TEST_PORT || 3199);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -16,7 +16,6 @@ const COOKIES = 'hatch_sess=test-sess-1; hatch_gw=test-gw-1; hatch_vml=test-vml-
 
 let server;
 let gatewayMock;
-let gatewayUrl;
 
 async function waitForServer(timeoutMs = 8000) {
   const started = Date.now();
@@ -32,24 +31,10 @@ async function waitForServer(timeoutMs = 8000) {
   throw new Error(`server did not start on ${PORT}`);
 }
 
-// Local stand-in for gateway.meta.ai so this suite never depends on the internet.
-function startGatewayMock() {
-  return new Promise(resolve => {
-    gatewayMock = http.createServer((req, res) => {
-      let raw = '';
-      req.on('data', chunk => { raw += chunk; });
-      req.on('end', () => {
-        const body = JSON.parse(raw || '{}');
-        const lastUser = (body.messages || []).filter(m => m.role === 'user').pop();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ text: `UPSTREAM_OK: ${lastUser ? lastUser.content : ''}` }));
-      });
-    });
-    gatewayMock.listen(0, '127.0.0.1', () => {
-      gatewayUrl = `http://127.0.0.1:${gatewayMock.address().port}/api/v1/chat`;
-      resolve();
-    });
-  });
+// Local mock of the real Muse gateway (auth + Noise WebSocket + protobuf):
+// this suite never depends on the internet.
+async function startGatewayMock() {
+  gatewayMock = await startMockMuseGateway();
 }
 
 function postJson(url, body, headers = {}) {
@@ -64,7 +49,19 @@ before(async () => {
   await startGatewayMock();
   server = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), MUSE_GATEWAY_URL: gatewayUrl, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'muse-connect-data-')) },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'muse-connect-data-')),
+      MUSE_API_BASE_URL: gatewayMock.apiBase,
+      MUSE_GATEWAY_WS_BASE: gatewayMock.wsBase,
+      MUSE_GATEWAY_POLL_MS: '50',
+      MUSE_GATEWAY_QUIET_MS: '100',
+      MUSE_GATEWAY_WAIT_MS: '3000',
+      MUSE_GATEWAY_AUTH_TIMEOUT_MS: '3000',
+      MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS: '3000',
+      MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000'
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   server.stderr.on('data', () => {});
@@ -189,7 +186,7 @@ test('10. /v1/chat/completions answers with the issued key through the session r
   assert.equal(body.model, 'muse-spark-1.1');
   assert.ok(body.choices && body.choices.length > 0);
   // The text must come from the upstream, not from a canned reply inside the router.
-  assert.equal(body.choices[0].message.content, 'UPSTREAM_OK: Xin chào, bạn là ai?');
+  assert.equal(body.choices[0].message.content, 'MUSE_MOCK_ANSWER: Xin chào, bạn là ai?');
   assert.equal(body.router.tier, 1);
 });
 

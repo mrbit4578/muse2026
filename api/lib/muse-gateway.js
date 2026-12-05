@@ -1,0 +1,625 @@
+// Tier 1 of the router: the Muse web session (free) relayed through Muse's own gateway.
+//
+// The Muse app has no REST chat endpoint. Verified from the web client's route table
+// (see https://github.com/nikships/muse-cli docs/PROTOCOL.md, derived from the muse.ai
+// bundle and confirmed live):
+//   1. POST https://muse.ai/api/auth/check   (cookie)                -> access_token
+//   2. GET  https://muse.ai/api/session      (cookie + Bearer)       -> vm_id
+//   3. POST https://muse.ai/api/hatch/token  (cookie + Bearer)       -> hatch token
+//   4. WSS  wss://hatch.metaaivm.com/v1/noise?vm_id=&auth_token=     Noise_XX_25519_AESGCM_SHA256
+//      carrying protobuf ServiceRequest frames (chat.stream, chat.history).
+// A plain HTTPS POST to gateway.meta.ai (the previous implementation) never existed.
+'use strict';
+
+const crypto = require('crypto');
+const { NoiseXX } = require('./noise-xx');
+
+const PROTOCOL_NAME = 'Noise_XX_25519_AESGCM_SHA256';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+const SESSION_CACHE = new Map();
+
+class MuseGatewayError extends Error {
+  constructor(message, { code = 'MUSE_GATEWAY_ERROR', status = null } = {}) {
+    super(message);
+    this.name = 'MuseGatewayError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function env(name, fallback = '') {
+  const value = process.env[name];
+  return value === undefined || value === null ? fallback : String(value);
+}
+
+function envInt(name, fallback) {
+  const value = Number.parseInt(env(name, ''), 10);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+const museApiBase = () => env('MUSE_API_BASE_URL', 'https://muse.ai').replace(/\/+$/, '');
+const gatewayWsBase = () => env('MUSE_GATEWAY_WS_BASE', 'wss://hatch.metaaivm.com').replace(/\/+$/, '');
+
+// ---------------------------------------------------------------------------
+// protobuf (minimal encoder/decoder for the fixed envelope schema)
+// ---------------------------------------------------------------------------
+
+function varint(value) {
+  let n = BigInt(value);
+  if (n < 0n) throw new Error('varint cannot be negative');
+  const bytes = [];
+  while (n > 0x7fn) {
+    bytes.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  bytes.push(Number(n));
+  return Buffer.from(bytes);
+}
+
+function key(fieldNumber, wireType) {
+  return varint((fieldNumber << 3) | wireType);
+}
+
+function pbVarint(fieldNumber, value) {
+  return Buffer.concat([key(fieldNumber, 0), varint(value)]);
+}
+
+function pbBool(fieldNumber, value) {
+  return pbVarint(fieldNumber, value ? 1 : 0);
+}
+
+function pbBytes(fieldNumber, value) {
+  const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+  return Buffer.concat([key(fieldNumber, 2), varint(buf.length), buf]);
+}
+
+function pbString(fieldNumber, value) {
+  return pbBytes(fieldNumber, Buffer.from(String(value), 'utf8'));
+}
+
+function decodeFields(buffer) {
+  const fields = new Map();
+  let offset = 0;
+  const readVarint = () => {
+    let result = 0n;
+    let shift = 0n;
+    for (;;) {
+      if (offset >= buffer.length) throw new Error('protobuf varint truncated');
+      const byte = buffer[offset++];
+      result |= BigInt(byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return result;
+      shift += 7n;
+      if (shift > 63n) throw new Error('protobuf varint too long');
+    }
+  };
+
+  while (offset < buffer.length) {
+    const tag = Number(readVarint());
+    const fieldNumber = tag >>> 3;
+    const wireType = tag & 0x7;
+    let value;
+    if (wireType === 0) {
+      value = Number(readVarint());
+    } else if (wireType === 2) {
+      const length = Number(readVarint());
+      value = buffer.subarray(offset, offset + length);
+      offset += length;
+    } else if (wireType === 1) {
+      offset += 8;
+      value = null;
+    } else if (wireType === 5) {
+      offset += 4;
+      value = null;
+    } else {
+      throw new Error(`protobuf wire type ${wireType} is not supported`);
+    }
+    if (!fields.has(fieldNumber)) fields.set(fieldNumber, []);
+    fields.get(fieldNumber).push(value);
+  }
+  return fields;
+}
+
+const firstBytes = (fields, n) => (fields.get(n) ? fields.get(n)[0] : undefined);
+const firstNumber = (fields, n) => (fields.get(n) ? fields.get(n)[0] : undefined);
+
+function encodeHeader(headerKey, headerValue) {
+  return Buffer.concat([pbString(1, headerKey), pbString(2, headerValue)]);
+}
+
+function encodeApplicationRequest({ verb, path, body, headers }) {
+  const parts = [pbString(1, verb), pbString(2, path)];
+  for (const header of headers || []) parts.push(pbBytes(3, encodeHeader(header.key, header.value)));
+  if (body && body.length) parts.push(pbBytes(4, body));
+  parts.push(pbBool(5, true));
+  return Buffer.concat(parts);
+}
+
+function encodeServiceFrame({ streamId, request }) {
+  return Buffer.concat([pbVarint(1, streamId), pbBytes(2, request)]);
+}
+
+function encodeServiceRequest({ service, payload }) {
+  return Buffer.concat([pbVarint(1, service), pbBytes(2, payload)]);
+}
+
+function encodeTransportFrame({ payload, chunkId, chunkIndex, totalChunks }) {
+  const parts = [pbBytes(4, payload)];
+  if (totalChunks > 1) {
+    parts.push(pbVarint(1, chunkId), pbVarint(2, chunkIndex), pbVarint(3, totalChunks));
+  }
+  return Buffer.concat(parts);
+}
+
+function decodeServiceFrame(buffer) {
+  const fields = decodeFields(buffer);
+  const frame = { streamId: firstNumber(fields, 1) || 0 };
+  const request = firstBytes(fields, 2);
+  const response = firstBytes(fields, 3);
+  const bodyChunk = firstBytes(fields, 4);
+  const reset = firstBytes(fields, 5);
+  if (request) {
+    const r = decodeFields(request);
+    frame.request = {
+      verb: firstBytes(r, 1)?.toString('utf8'),
+      path: firstBytes(r, 2)?.toString('utf8')
+    };
+  } else if (response) {
+    const r = decodeFields(response);
+    frame.response = {
+      status: firstNumber(r, 1) || 0,
+      body: firstBytes(r, 3) || Buffer.alloc(0),
+      endBody: Boolean(firstNumber(r, 4))
+    };
+  } else if (bodyChunk) {
+    const r = decodeFields(bodyChunk);
+    frame.bodyChunk = {
+      data: firstBytes(r, 1) || Buffer.alloc(0),
+      endBody: Boolean(firstNumber(r, 2))
+    };
+  } else if (reset) {
+    const r = decodeFields(reset);
+    frame.reset = {
+      code: firstNumber(r, 1) || 0,
+      reason: firstBytes(r, 2)?.toString('utf8') || ''
+    };
+  }
+  return frame;
+}
+
+// ---------------------------------------------------------------------------
+// HTTPS session resolution (cookie -> access token -> VM -> hatch token)
+// ---------------------------------------------------------------------------
+
+function cookieHeader(account) {
+  if (account.cookieString) return account.cookieString;
+  const cookies = account.cookies || {};
+  return Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+function museHeaders(cookieString, accessToken) {
+  const headers = {
+    'User-Agent': USER_AGENT,
+    'Referer': 'https://muse.ai/',
+    'Origin': 'https://muse.ai',
+    'Sec-Fetch-Site': 'same-origin',
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'Cookie': cookieString
+  };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  return headers;
+}
+
+async function museFetch(path, { cookieString, accessToken, method = 'GET', body, timeoutMs }) {
+  let response;
+  try {
+    response = await fetch(`${museApiBase()}${path}`, {
+      method,
+      headers: museHeaders(cookieString, accessToken),
+      body: method === 'GET' ? undefined : (body === undefined ? '' : JSON.stringify(body)),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    throw new MuseGatewayError(`${path} không gọi được: ${err.message}`, { code: 'MUSE_AUTH_UNREACHABLE' });
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    throw new MuseGatewayError(`${path} trả HTTP ${response.status}${text ? ` — ${text.slice(0, 160)}` : ''}`, {
+      code: 'MUSE_AUTH_FAILED',
+      status: response.status
+    });
+  }
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch (err) {
+    throw new MuseGatewayError(`${path} trả JSON không hợp lệ`, { code: 'MUSE_AUTH_BAD_JSON' });
+  }
+}
+
+async function resolveSession(account, { timeoutMs } = {}) {
+  const cookieString = cookieHeader(account);
+  if (!cookieString) throw new MuseGatewayError('Account không có cookie', { code: 'MUSE_NO_COOKIES' });
+
+  const cacheKey = crypto.createHash('sha256').update(cookieString).digest('hex');
+  const cached = SESSION_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.session;
+
+  const authTimeout = timeoutMs || envInt('MUSE_GATEWAY_AUTH_TIMEOUT_MS', 15000);
+  const auth = await museFetch('/api/auth/check', {
+    cookieString, method: 'POST', timeoutMs: authTimeout
+  });
+  const accessToken = auth.access_token || auth.accessToken;
+  if (!accessToken) {
+    throw new MuseGatewayError('auth/check không trả access_token (cookie hết hạn?)', { code: 'MUSE_AUTH_NO_TOKEN' });
+  }
+
+  const session = await museFetch('/api/session', {
+    cookieString, accessToken, timeoutMs: authTimeout
+  });
+  const vmId = session.vm_id || session.vmId || session.vm_name;
+  if (!vmId) {
+    throw new MuseGatewayError('api/session không trả vm_id', { code: 'MUSE_NO_VM' });
+  }
+
+  const hatch = await museFetch('/api/hatch/token', {
+    cookieString,
+    accessToken,
+    method: 'POST',
+    body: { vmAddress: `wss://${vmId}.metaaivm.com/`, vmName: vmId },
+    timeoutMs: authTimeout
+  });
+  if (!hatch.token) {
+    throw new MuseGatewayError('hatch/token không trả token', { code: 'MUSE_NO_HATCH_TOKEN' });
+  }
+
+  const resolved = { accessToken, vmId, hatchToken: hatch.token, cookieString };
+  SESSION_CACHE.set(cacheKey, { session: resolved, expiresAt: Date.now() + CACHE_TTL_MS });
+  return resolved;
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket + Noise transport
+// ---------------------------------------------------------------------------
+
+class GatewayConnection {
+  constructor(ws, noise) {
+    this.ws = ws;
+    this.noise = noise;
+    this.buffer = [];
+    this.pending = [];
+    this.chunks = new Map();
+    this.nextStreamId = 1;
+    this.closed = false;
+    this.error = null;
+  }
+
+  push(payload) {
+    const waiter = this.pending.shift();
+    if (waiter) waiter.resolve(payload);
+    else this.buffer.push(payload);
+  }
+
+  fail(err) {
+    this.error = err;
+    while (this.pending.length) this.pending.shift().reject(err);
+  }
+
+  async readRaw(timeoutMs) {
+    if (this.buffer.length) return this.buffer.shift();
+    if (this.error) throw this.error;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.pending.findIndex(entry => entry.resolve === resolve);
+        if (index >= 0) this.pending.splice(index, 1);
+        reject(new MuseGatewayError('Hết thời gian chờ gateway', { code: 'MUSE_GATEWAY_TIMEOUT' }));
+      }, timeoutMs);
+      this.pending.push({
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: err => { clearTimeout(timer); reject(err); }
+      });
+    });
+  }
+
+  async readTransportFrame(timeoutMs) {
+    const raw = await this.readRaw(timeoutMs);
+    return this.noise.decrypt(Buffer.from(raw));
+  }
+
+  async readServiceFrame(timeoutMs) {
+    for (;;) {
+      const transportFrame = await this.readTransportFrame(timeoutMs);
+      const fields = decodeFields(transportFrame);
+      const payload = firstBytes(fields, 4);
+      if (!payload) continue;
+      const total = firstNumber(fields, 3) || 1;
+      let assembled = payload;
+      if (total > 1) {
+        const chunkId = String(firstNumber(fields, 1) || 0);
+        const index = firstNumber(fields, 2) || 0;
+        const parts = this.chunks.get(chunkId) || {};
+        parts[index] = payload;
+        this.chunks.set(chunkId, parts);
+        if (Object.keys(parts).length < total) continue;
+        this.chunks.delete(chunkId);
+        assembled = Buffer.concat(Array.from({ length: total }, (_, i) => parts[i]));
+      }
+      const serviceResponse = decodeFields(assembled);
+      const inner = firstBytes(serviceResponse, 1);
+      if (inner) return decodeServiceFrame(inner);
+    }
+  }
+
+  send(serviceFrameBuffer) {
+    const envelope = encodeServiceRequest({ service: 0, payload: serviceFrameBuffer });
+    const max = 60000;
+    const total = Math.ceil(envelope.length / max) || 1;
+    const chunkId = crypto.randomInt(1, 2 ** 30);
+    for (let index = 0; index < total; index += 1) {
+      const slice = envelope.subarray(index * max, (index + 1) * max);
+      const frame = encodeTransportFrame({ payload: slice, chunkId, chunkIndex: index, totalChunks: total });
+      this.ws.send(this.noise.encrypt(frame));
+    }
+  }
+
+  openStream({ verb, path, body }) {
+    const streamId = this.nextStreamId++;
+    const headers = [{ key: 'x-request-id', value: crypto.randomUUID() }];
+    const rawBody = body === undefined || body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body), 'utf8');
+    if (rawBody.length) headers.push({ key: 'content-type', value: 'application/json' });
+    const request = encodeApplicationRequest({ verb, path, body: rawBody, headers });
+    this.send(encodeServiceFrame({ streamId, request }));
+    return streamId;
+  }
+
+  async request(verb, path, body, timeoutMs) {
+    const streamId = this.openStream({ verb, path, body });
+    const deadline = Date.now() + timeoutMs;
+    let status = null;
+    const chunks = [];
+    for (;;) {
+      if (Date.now() > deadline) {
+        throw new MuseGatewayError(`${verb} ${path} quá thời gian chờ`, { code: 'MUSE_GATEWAY_TIMEOUT' });
+      }
+      const frame = await this.readServiceFrame(Math.max(deadline - Date.now(), 1));
+      if (frame.streamId !== streamId) continue;
+      if (frame.reset) {
+        throw new MuseGatewayError(`gateway reset stream ${frame.reset.code}: ${frame.reset.reason}`, {
+          code: 'MUSE_GATEWAY_RESET'
+        });
+      }
+      if (frame.response) {
+        status = frame.response.status;
+        if (frame.response.body.length) chunks.push(frame.response.body);
+        if (frame.response.endBody) break;
+      } else if (frame.bodyChunk && status !== null) {
+        if (frame.bodyChunk.data.length) chunks.push(frame.bodyChunk.data);
+        if (frame.bodyChunk.endBody) break;
+      }
+    }
+    const raw = Buffer.concat(chunks);
+    if (status < 200 || status >= 300) {
+      throw new MuseGatewayError(`${verb} ${path} trả HTTP ${status}${raw.length ? ` — ${raw.toString('utf8').slice(0, 160)}` : ''}`, {
+        code: 'MUSE_GATEWAY_HTTP',
+        status
+      });
+    }
+    if (!raw.length) return {};
+    try {
+      return JSON.parse(raw.toString('utf8'));
+    } catch (err) {
+      throw new MuseGatewayError(`${verb} ${path} trả JSON không hợp lệ`, { code: 'MUSE_GATEWAY_BAD_JSON' });
+    }
+  }
+
+  close() {
+    this.closed = true;
+    try { this.ws.close(); } catch (err) { /* already closed */ }
+  }
+}
+
+function connectSocket(url, timeoutMs) {
+  if (typeof WebSocket === 'undefined') {
+    return Promise.reject(new MuseGatewayError('Runtime không có WebSocket (cần Node 22+)', { code: 'MUSE_NO_WEBSOCKET' }));
+  }
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+    const timer = setTimeout(() => {
+      reject(new MuseGatewayError('Kết nối WebSocket quá thời gian chờ', { code: 'MUSE_WS_TIMEOUT' }));
+      try { ws.close(); } catch (err) { /* ignore */ }
+    }, timeoutMs);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve(ws);
+    }, { once: true });
+    ws.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new MuseGatewayError('Không mở được WebSocket tới gateway', { code: 'MUSE_WS_ERROR' }));
+    }, { once: true });
+  });
+}
+
+async function openGateway(session, { timeoutMs } = {}) {
+  const handshakeTimeout = timeoutMs || envInt('MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS', 20000);
+  const url = `${gatewayWsBase()}/v1/noise?vm_id=${encodeURIComponent(session.vmId)}` +
+    `&auth_token=${encodeURIComponent(session.hatchToken)}`;
+  const ws = await connectSocket(url, handshakeTimeout);
+  const noise = new NoiseXX({ initiator: true });
+  const connection = new GatewayConnection(ws, noise);
+
+  ws.addEventListener('message', event => {
+    const data = event.data;
+    if (data instanceof ArrayBuffer) connection.push(Buffer.from(data));
+    else if (Buffer.isBuffer(data)) connection.push(data);
+    else connection.push(Buffer.from(data));
+  });
+  ws.addEventListener('close', () => connection.fail(new MuseGatewayError('Gateway đóng kết nối', { code: 'MUSE_WS_CLOSED' })));
+  ws.addEventListener('error', () => connection.fail(new MuseGatewayError('Gateway gặp lỗi WebSocket', { code: 'MUSE_WS_ERROR' })));
+
+  try {
+    ws.send(noise.writeFirst());
+    const second = await connection.readRaw(handshakeTimeout);
+    noise.readSecond(second);
+    ws.send(noise.writeThird());
+    noise.split();
+  } catch (err) {
+    connection.close();
+    throw err instanceof MuseGatewayError
+      ? err
+      : new MuseGatewayError(`Bắt tay Noise thất bại: ${err.message}`, { code: 'MUSE_NOISE_HANDSHAKE' });
+  }
+  return connection;
+}
+
+async function connectWithWake(session, options, log) {
+  try {
+    return await openGateway(session, options);
+  } catch (firstError) {
+    if (firstError.code === 'MUSE_WS_ERROR' || firstError.code === 'MUSE_WS_TIMEOUT') {
+      log?.('tier1: gateway unreachable, asking muse.ai to wake the VM');
+      try {
+        await museFetch('/api/hatch/vm/wake', {
+          cookieString: session.cookieString,
+          accessToken: session.accessToken,
+          method: 'POST',
+          body: { vm_id: session.vmId },
+          timeoutMs: envInt('MUSE_GATEWAY_WAKE_TIMEOUT_MS', 30000)
+        });
+      } catch (wakeError) {
+        log?.(`tier1: wake failed: ${wakeError.message}`);
+      }
+      return openGateway(session, options);
+    }
+    throw firstError;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// chat
+// ---------------------------------------------------------------------------
+
+function flattenMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const lines = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const message = list[index];
+    const content = typeof message.content === 'string'
+      ? message.content
+      : Array.isArray(message.content)
+        ? message.content.map(part => (typeof part === 'string' ? part : part?.text || '')).join('')
+        : '';
+    if (!content) continue;
+    const isLast = index === list.length - 1;
+    if (message.role === 'system') lines.push(`[Hướng dẫn hệ thống] ${content}`);
+    else if (message.role === 'assistant') lines.push(`[Trợ lý trước đó] ${content}`);
+    else if (message.role === 'tool') lines.push(`[Kết quả công cụ] ${content}`);
+    else lines.push(isLast ? content : `[Người dùng trước đó] ${content}`);
+  }
+  return lines.join('\n\n');
+}
+
+function assistantReplies(payload, baselineSeq) {
+  const events = Array.isArray(payload.chat_events)
+    ? payload.chat_events
+    : Array.isArray(payload.items)
+      ? payload.items
+      : [];
+  return events
+    .filter(event => {
+      const inner = event && typeof event.payload === 'object' && event.payload ? event.payload : {};
+      if (event.reply_to_message_id || inner.reply_to_message_id) return false;
+      if (event.event_name !== 'message.assistant') return false;
+      if (!(Number(event.seq) > baselineSeq)) return false;
+      if (!inner.status) return false;
+      return inner.display_text || inner.content;
+    })
+    .sort((a, b) => Number(a.seq) - Number(b.seq));
+}
+
+const eventText = event => {
+  const inner = event.payload || {};
+  return inner.display_text || inner.content || '';
+};
+const eventSeq = event => Number(event.seq) || 0;
+
+async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } = {}) {
+  if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
+    throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
+  }
+  const session = await resolveSession(account);
+  const connection = await connectWithWake(session, {}, log);
+  try {
+    const history = await connection.request('GET', '/chat/history?limit=5', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+    const existing = Array.isArray(history.chat_events) ? history.chat_events : [];
+    const baselineSeq = existing.reduce((max, event) => Math.max(max, Number(event.seq) || 0), 0);
+
+    const prompt = flattenMessages(messages);
+    if (!prompt) throw new MuseGatewayError('Không có nội dung để gửi Muse', { code: 'MUSE_EMPTY_PROMPT' });
+
+    connection.openStream({
+      verb: 'POST',
+      path: '/chat/stream',
+      body: {
+        items: [{ type: 'text', text: prompt }],
+        node_id: env('MUSE_NODE_ID', crypto.randomBytes(8).toString('hex')),
+        capabilities: {}
+      }
+    });
+
+    const totalWait = waitMs || envInt('MUSE_GATEWAY_WAIT_MS', 90000);
+    const poll = pollMs || envInt('MUSE_GATEWAY_POLL_MS', 2000);
+    const quiet = quietMs || envInt('MUSE_GATEWAY_QUIET_MS', 4000);
+    const deadline = Date.now() + totalWait;
+    let seenSeq = baselineSeq;
+    let quietDeadline = null;
+    const collected = [];
+
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, poll));
+      let page;
+      try {
+        page = await connection.request('GET', '/chat/history?limit=15', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+      } catch (err) {
+        if (err.code === 'MUSE_WS_CLOSED') throw err;
+        continue;
+      }
+      const fresh = assistantReplies(page, seenSeq);
+      for (const event of fresh) {
+        collected.push(eventText(event));
+        seenSeq = Math.max(seenSeq, eventSeq(event));
+      }
+      if (fresh.length) quietDeadline = Date.now() + quiet;
+      if (quietDeadline && Date.now() >= quietDeadline) break;
+    }
+
+    if (!collected.length) {
+      throw new MuseGatewayError(`Muse không trả lời trong ${Math.round(totalWait / 1000)}s`, { code: 'MUSE_NO_REPLY' });
+    }
+    return { text: collected.join('\n\n'), model: PROTOCOL_NAME, transport: 'noise-websocket' };
+  } finally {
+    connection.close();
+  }
+}
+
+function resetSessionCache() {
+  SESSION_CACHE.clear();
+}
+
+module.exports = {
+  MuseGatewayError,
+  chatWithMuse,
+  resolveSession,
+  flattenMessages,
+  assistantReplies,
+  resetSessionCache,
+  encodeServiceFrame,
+  encodeServiceRequest,
+  encodeApplicationRequest,
+  encodeTransportFrame,
+  decodeServiceFrame,
+  decodeFields,
+  museApiBase,
+  gatewayWsBase
+};

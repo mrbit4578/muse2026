@@ -4,18 +4,17 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { startMockMuseGateway } = require('./mock-muse-gateway');
 
 const ROOT = path.join(__dirname, '..');
 const ACCOUNT_KEY = 'sk-muse-vps-persist-key-0001';
 const ACCOUNT_EMAIL = 'vps@muse.ai';
 
 let gateway;
-let gatewayUrl;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -36,31 +35,23 @@ function portIsFree(port) {
   });
 }
 
-function startGatewayMock() {
-  return new Promise(resolve => {
-    gateway = http.createServer((req, res) => {
-      let raw = '';
-      req.on('data', chunk => { raw += chunk; });
-      req.on('end', () => {
-        let body = {};
-        try { body = JSON.parse(raw || '{}'); } catch (_) { /* empty */ }
-        const user = (body.messages || []).filter(m => m.role === 'user').pop();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ text: `AFTER_RESTART: ${user ? user.content : ''}` }));
-      });
-    });
-    gateway.listen(0, '127.0.0.1', () => {
-      gatewayUrl = `http://127.0.0.1:${gateway.address().port}/api/v1/chat`;
-      resolve();
-    });
-  });
+// Mock of the real Muse gateway protocol (auth + Noise WebSocket + protobuf).
+async function startGatewayMock() {
+  gateway = await startMockMuseGateway();
 }
 
 function baseEnv(dataDir, extra = {}) {
   return {
     ...process.env,
     DATA_DIR: dataDir,
-    MUSE_GATEWAY_URL: gatewayUrl,
+    MUSE_API_BASE_URL: gateway.apiBase,
+    MUSE_GATEWAY_WS_BASE: gateway.wsBase,
+    MUSE_GATEWAY_POLL_MS: '50',
+    MUSE_GATEWAY_QUIET_MS: '100',
+    MUSE_GATEWAY_WAIT_MS: '3000',
+    MUSE_GATEWAY_AUTH_TIMEOUT_MS: '3000',
+    MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS: '3000',
+    MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000',
     MODEL_API_KEY: '',
     GROQ_API_KEY: '',
     MUSE_ROUTER_API_KEYS: '',
@@ -192,7 +183,7 @@ test('3. accounts, cookies and quota survive a SIGTERM restart', async () => {
     }, { Authorization: `Bearer ${ACCOUNT_KEY}` });
     const chat = await chatRes.json();
     assert.equal(chatRes.status, 200);
-    assert.equal(chat.choices[0].message.content, 'AFTER_RESTART: restart me');
+    assert.equal(chat.choices[0].message.content, 'MUSE_MOCK_ANSWER: restart me');
 
     const afterChat = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
     assert.ok(afterChat.accounts[0].quota.used > 0, 'quota usage must be persisted');
@@ -213,7 +204,7 @@ test('3. accounts, cookies and quota survive a SIGTERM restart', async () => {
     }, { Authorization: `Bearer ${ACCOUNT_KEY}` });
     assert.equal(chatRes.status, 200);
     const chat = await chatRes.json();
-    assert.equal(chat.choices[0].message.content, 'AFTER_RESTART: still here?');
+    assert.equal(chat.choices[0].message.content, 'MUSE_MOCK_ANSWER: still here?');
   } finally {
     await stopServer(second);
   }

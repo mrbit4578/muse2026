@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { startMockMuseGateway } = require('./mock-muse-gateway');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.ROUTER_TEST_PORT || 3221);
@@ -26,6 +27,23 @@ const state = {
   lastGroqBody: null,
   lastGatewayBody: null
 };
+
+// Tier 1 now speaks the real gateway protocol (HTTPS auth + Noise WebSocket).
+let gatewayMock = null;
+let gatewayFail = false;
+Object.defineProperty(state, 'failGateway', {
+  get: () => gatewayFail,
+  set: value => {
+    gatewayFail = Boolean(value);
+    if (gatewayMock) gatewayMock.state.failTunnel = gatewayFail;
+  }
+});
+Object.defineProperty(state, 'gatewayCalls', {
+  get: () => (gatewayMock ? gatewayMock.state.chatStreamCalls : 0),
+  set: () => {
+    if (gatewayMock) gatewayMock.state.chatStreamCalls = 0;
+  }
+});
 
 let app;
 let upstream;
@@ -126,13 +144,6 @@ function startUpstreamMock() {
         let body = {};
         try { body = JSON.parse(raw || '{}'); } catch (_) { /* empty body */ }
 
-        if (req.url === '/gateway/api/v1/chat') {
-          state.gatewayCalls += 1;
-          state.lastGatewayBody = body;
-          if (state.failGateway) return sendJson(res, 500, { error: 'gateway down' });
-          return sendJson(res, 200, { text: `GATEWAY_ANSWER: ${lastUserText(body)}` });
-        }
-
         if (req.url === '/meta/v1/chat/completions') {
           state.metaCalls += 1;
           state.lastMetaBody = body;
@@ -202,21 +213,28 @@ function parseSse(text) {
 
 before(async () => {
   await startUpstreamMock();
+  gatewayMock = await startMockMuseGateway();
   app = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
     env: {
       ...process.env,
       PORT: String(PORT),
       DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'muse-router-data-')),
-      MUSE_GATEWAY_URL: `${mockBase}/gateway/api/v1/chat`,
+      MUSE_API_BASE_URL: gatewayMock.apiBase,
+      MUSE_GATEWAY_WS_BASE: gatewayMock.wsBase,
+      MUSE_GATEWAY_POLL_MS: '50',
+      MUSE_GATEWAY_QUIET_MS: '100',
+      MUSE_GATEWAY_WAIT_MS: '3000',
+      MUSE_GATEWAY_AUTH_TIMEOUT_MS: '3000',
+      MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS: '3000',
+      MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000',
       META_API_BASE_URL: `${mockBase}/meta/v1`,
       MODEL_API_KEY: 'test-model-api-key',
       GROQ_API_BASE_URL: `${mockBase}/groq/openai/v1`,
       GROQ_API_KEY: 'test-groq-key',
       GROQ_MODEL: 'test-groq-model',
       MUSE_ROUTER_API_KEYS: COLD_START_KEY,
-      MUSE_UPSTREAM_MODEL: 'muse-spark-1.3',
-      MUSE_GATEWAY_TIMEOUT_MS: '2000'
+      MUSE_UPSTREAM_MODEL: 'muse-spark-1.3'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -238,6 +256,7 @@ before(async () => {
 after(() => {
   if (app && !app.killed) app.kill('SIGTERM');
   if (upstream) upstream.close();
+  if (gatewayMock) gatewayMock.close();
 });
 
 beforeEach(() => {
@@ -273,7 +292,7 @@ test('3. tier 1 answers through the saved Muse session', async () => {
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.router.tier, 1);
-  assert.equal(body.choices[0].message.content, 'GATEWAY_ANSWER: Xin chào');
+  assert.equal(body.choices[0].message.content, 'MUSE_MOCK_ANSWER: Xin chào');
 });
 
 test('4. tier 1 failure falls back to Meta Model API with real arithmetic text', async () => {
@@ -284,7 +303,7 @@ test('4. tier 1 failure falls back to Meta Model API with real arithmetic text',
   assert.equal(body.router.tier, 2);
   assert.equal(body.choices[0].message.content, '4');
   assert.equal(body.router.attempts[0].tier, 1);
-  assert.match(body.router.attempts[0].reason, /HTTP 500/);
+  assert.match(body.router.attempts[0].reason, /WebSocket/);
 });
 
 test('5. the answer follows the question (3+3 -> 6)', async () => {
