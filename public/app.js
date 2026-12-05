@@ -1,4 +1,5 @@
 // API Muse 2026 - Frontend Client Application
+const MUSE_TAB_ORIGINS = ['https://muse.ai', 'https://www.muse.ai'];
 let currentApiKey = localStorage.getItem('muse_api_key') || '';
 let currentBaseUrl = window.location.origin + '/v1';
 let chatHistory = [];
@@ -43,7 +44,67 @@ document.addEventListener('DOMContentLoaded', () => {
   updateContextHealthMonitor();
   updateDecodingLabels();
   initChromeAutoConnector();
+  applyActivatedKeyFromUrl();
 });
+
+// A key handed over via ?activated_key= (console snippet, bookmarklet, Android)
+// is stored locally, verified with the server, then removed from the URL.
+async function applyActivatedKeyFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const incoming = params.get('activated_key');
+  if (!incoming) return;
+
+  let confirmed = false;
+  let record = null;
+  try {
+    const res = await fetch('/api/auth/status', { headers: { Authorization: 'Bearer ' + incoming } });
+    const data = await res.json();
+    confirmed = Boolean(data.authenticated && data.keyValid);
+    record = {
+      id: data.id || data.email || incoming,
+      email: data.email || 'user@muse.ai',
+      apiKey: incoming,
+      plan: data.plan || 'Pro / Unlimited',
+      quota: data.quota || { total: 1000000, used: 0, remaining: 1000000 },
+      status: data.status || (confirmed ? 'Live (Trình duyệt Chrome)' : 'Chưa xác nhận'),
+      connected: true,
+      liveVerified: Boolean(data.liveVerified),
+      lastChecked: new Date().toISOString()
+    };
+  } catch (err) {
+    console.error('[activated_key]', err);
+    record = {
+      id: incoming,
+      email: 'user@muse.ai',
+      apiKey: incoming,
+      plan: 'Pro / Unlimited',
+      status: 'Chưa xác nhận',
+      connected: true,
+      liveVerified: false,
+      lastChecked: new Date().toISOString()
+    };
+  }
+
+  currentApiKey = incoming;
+  localStorage.setItem('muse_api_key', incoming);
+  const pool = getLocalAccounts().filter(a => a.apiKey !== incoming);
+  pool.unshift(record);
+  saveLocalAccounts(pool);
+  syncActiveApiKeyEverywhere(incoming, record);
+
+  showNotice(
+    confirmed
+      ? 'Đã kích hoạt API key từ liên kết.'
+      : 'Đã lưu API key từ liên kết. Máy chủ chưa xác nhận key này (có thể do serverless vừa khởi động lại) — nếu gặp lỗi, hãy kết nối lại.',
+    confirmed ? 'success' : 'info'
+  );
+  loadAccountsList();
+
+  params.delete('activated_key');
+  params.delete('from');
+  const qs = params.toString();
+  history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+}
 
 // 1. Tab Navigation
 function initTabs() {
@@ -136,10 +197,12 @@ function initForms() {
   formCookie.addEventListener('submit', async (e) => {
     e.preventDefault();
     const cookieString = document.getElementById('inputCookieStr').value.trim();
+    const emailInput = document.getElementById('inputCookieEmail');
+    const accountEmail = emailInput ? emailInput.value.trim() : '';
     const btn = document.getElementById('btnSubmitCookie');
 
     if (!cookieString) {
-      showNotice('Vui lòng dán chuỗi Cookie từ trình duyệt.', 'error');
+      showNotice('Vui lòng dán chuỗi Cookie từ trình duyệt (hatch_sess=...).', 'error');
       return;
     }
 
@@ -150,18 +213,19 @@ function initForms() {
       const res = await fetch('/api/auth/extract-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cookieString })
+        body: JSON.stringify({ cookieString, email: accountEmail || undefined })
       });
       const data = await res.json();
 
       if (data.success) {
         handleAuthSuccess(data);
-        showNotice(data.message, 'success');
+        showNotice(data.warning || data.message || 'Đã kết nối và cấp API key.', data.warning ? 'info' : 'success');
       } else {
-        showNotice(data.error || 'Trích xuất token thất bại', 'error');
+        showNotice([data.error, data.hint].filter(Boolean).join(' ') || 'Trích xuất token thất bại', 'error');
       }
     } catch (err) {
-      showNotice(`Lỗi kết nối: ${err.message}`, 'error');
+      console.error('[Cookie connect]', err);
+      showNotice('Không gọi được máy chủ (Failed to fetch). Kiểm tra mạng rồi thử lại.', 'error');
     } finally {
       setButtonLoading(btn, false);
     }
@@ -182,10 +246,16 @@ function handleAuthSuccess(data) {
     cookieString: data.cookieString || '',
     plan: data.account?.plan || 'Pro / Unlimited',
     quota: data.account?.quota || { total: 1000000, used: 0, remaining: 1000000 },
-    status: 'Live (Sẵn sàng)',
-    liveVerified: true,
+    status: data.account?.status || (data.liveVerified ? 'Live (Trình duyệt Chrome)' : 'Đã kết nối (chưa xác thực)'),
+    liveVerified: Boolean(data.liveVerified),
+    connected: true,
+    missingTokens: data.missingTokens || [],
     lastChecked: new Date().toISOString()
   });
+
+  if (data.warning) {
+    showNotice(data.warning, 'info');
+  }
 
   updateDashboardWithSession(data);
   loadAccountsList();
@@ -205,8 +275,9 @@ function updateDashboardWithSession(data) {
     dramaKeyEl.title = data.apiKey;
   }
 
-  badge.className = 'status-tag active';
-  badge.textContent = `Active (${data.account?.plan || 'Pro'})`;
+  const isLive = Boolean(data.liveVerified);
+  badge.className = `status-tag ${isLive ? 'active' : 'warning'}`;
+  badge.textContent = isLive ? `Live (${data.account?.plan || 'Pro'})` : 'Đã kết nối (chưa xác thực)';
 
   // Tokens
   if (data.tokens) {
@@ -431,9 +502,10 @@ async function loadAccountsList() {
     }
   }
 
-  // Calculate live count
-  const liveCount = allAccounts.filter(a => a.isLive === true || (a.status && a.status.includes('Live'))).length;
-  if (countLabel) countLabel.textContent = liveCount;
+  // Connected = has a usable key; Live = session tokens were found and checked
+  const liveCount = allAccounts.filter(a => a.liveVerified === true || a.isLive === true || (a.status && a.status.includes('Live'))).length;
+  const connectedCount = allAccounts.filter(a => a.connected !== false && Boolean(a.apiKey)).length;
+  if (countLabel) countLabel.textContent = connectedCount;
   if (totalAccEl) totalAccEl.textContent = allAccounts.length;
   if (liveAccEl) liveAccEl.textContent = liveCount;
 
@@ -725,9 +797,12 @@ function initChromeAutoConnector() {
     if (statusText) statusText.textContent = '🟢 Tiện ích Chrome sẵn sàng';
   }
 
-  // Listen for window messages from extension content script
+  // Listen for window messages from extension content script or a muse.ai tab
   window.addEventListener('message', async (event) => {
-    if (!event.data || event.source !== window) return;
+    if (!event.data) return;
+    const sameWindow = event.source === window;
+    const fromMuseTab = MUSE_TAB_ORIGINS.includes(event.origin);
+    if (!sameWindow && !fromMuseTab) return;
 
     if (event.data.type === 'MUSE_EXTENSION_PING') {
       isExtensionDetected = true;
@@ -819,23 +894,218 @@ async function handleChromeSessionData(data) {
     if (result.success) {
       handleAuthSuccess(result);
       const statusText = document.getElementById('chromeStatusText');
-      if (statusText) statusText.textContent = '🟢 Đã kết nối phiên thật';
-      showNotice(result.message || 'Đã kích hoạt API Key từ Chrome!', 'success');
+      if (statusText) statusText.textContent = result.liveVerified ? '🟢 Đã kết nối phiên thật' : '🟡 Đã kết nối (thiếu hatch_sess)';
+      showNotice(result.warning || result.message || 'Đã kích hoạt API Key từ Chrome!', result.warning ? 'info' : 'success');
+    } else {
+      showNotice([result.error, result.hint].filter(Boolean).join(' ') || 'Tiện ích Chrome gửi phiên không hợp lệ.', 'error');
     }
   } catch (err) {
-    console.warn('Error handling chrome session data:', err);
+    console.error('Error handling chrome session data:', err);
+    showNotice('Không gọi được máy chủ (Failed to fetch). Kiểm tra mạng rồi thử lại.', 'error');
   }
+}
+
+// This function is serialized with toString() and pasted into the muse.ai
+// console (or a bookmarklet), so it must stay self-contained and must not use
+// `//` comments or template literals that depend on this file's scope.
+function museConnectSnippet(gateway, autoRedirect) {
+  var ORIGINS = ['https://muse.ai', 'https://www.muse.ai'];
+  var PANEL_ID = 'muse-connect-panel';
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function panel(color, html) {
+    var old = document.getElementById(PANEL_ID);
+    if (old) old.remove();
+    var el = document.createElement('div');
+    el.id = PANEL_ID;
+    el.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#0b1220;color:#e2e8f0;border:2px solid ' + color + ';padding:18px 22px;border-radius:14px;font-size:13px;line-height:1.65;font-family:system-ui,sans-serif;box-shadow:0 18px 50px rgba(0,0,0,.6);max-width:440px;width:92%;text-align:left;';
+    el.innerHTML = html;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function fail(title, detail, hint) {
+    return panel('#ef4444', '<div style="font-weight:800;color:#ef4444;font-size:14px;margin-bottom:6px;">' + esc(title) + '</div><div>' + esc(detail) + '</div>' + (hint ? '<div style="margin-top:8px;color:#fca5a5;">' + esc(hint) + '</div>' : ''));
+  }
+
+  function getJson(path, timeoutMs) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    return fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: ctrl.signal })
+      .then(function (res) { return res.json().catch(function () { return {}; }); })
+      .then(function (data) { return { ok: true, data: data || {} }; })
+      .catch(function (err) { return { ok: false, error: (err && err.name === 'AbortError') ? 'Hết thời gian chờ' : (err && err.message) }; })
+      .then(function (result) { clearTimeout(timer); return result; });
+  }
+
+  function copyText(text, button) {
+    var label = button.textContent;
+    var done = function () { button.textContent = '✓ Đã sao chép'; setTimeout(function () { button.textContent = label; }, 2000); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { window.prompt('Sao chép API key:', text); });
+    } else {
+      window.prompt('Sao chép API key:', text);
+    }
+  }
+
+  (async function run() {
+    if (ORIGINS.indexOf(location.origin) === -1) {
+      fail(
+        'Mã này đang chạy ở sai trang',
+        'Bạn đang ở ' + location.origin + '. Mã kết nối chỉ đọc được cookie phiên Muse khi chạy ngay trên tab muse.ai đã đăng nhập.',
+        'Hãy mở https://muse.ai, đăng nhập, bấm F12 → tab Console rồi dán lại mã này. Không chạy trên chrome://new-tab-page hay tab khác.'
+      );
+      return;
+    }
+
+    panel('#38bdf8', '⏳ Đang đọc phiên Muse và xin API key…');
+
+    var session = await getJson('/api/session?vm_state=live', 12000);
+    var falco = await getJson('/api/falco', 12000);
+    var user = (falco.data && falco.data.user) || {};
+    var cookieStr = document.cookie || '';
+
+    ['hatch_sess', 'hatch_gw', 'hatch_vml', 'hatch_native_auth_device'].forEach(function (name) {
+      if (cookieStr.indexOf(name + '=') !== -1) return;
+      try {
+        var stored = localStorage.getItem(name) || sessionStorage.getItem(name);
+        if (stored) cookieStr += (cookieStr ? '; ' : '') + name + '=' + stored;
+      } catch (e) { /* storage can be blocked, cookies are still used */ }
+    });
+
+    var uid = user.identifier || ('user_' + Date.now().toString(36));
+    var payload = {
+      cookieString: cookieStr,
+      email: user.email || ('meta_' + uid + '@muse.ai'),
+      meta_user: user.identifier ? user : null,
+      quota: (session.data && session.data.quota) || undefined,
+      plan: 'Pro / Unlimited',
+      vm_state: (session.data && session.data.vm_state) || 'RUNNING'
+    };
+
+    var response;
+    var data;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 20000);
+    try {
+      response = await fetch(gateway + '/api/auth/extract-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
+      });
+      data = await response.json().catch(function () { return {}; });
+    } catch (err) {
+      clearTimeout(timer);
+      var reason = (err && err.name === 'AbortError')
+        ? 'Gateway không phản hồi sau 20 giây.'
+        : 'Không gọi được ' + gateway + ' (Failed to fetch).';
+      fail('Không kết nối được gateway', reason, 'Kiểm tra mạng, mở ' + gateway + ' trong tab mới để chắc gateway còn sống, rồi chạy lại mã. Cách khác: dùng tab "Dán Cookie / Session" trên web app.');
+      return;
+    }
+    clearTimeout(timer);
+
+    if (!response.ok || !data.success) {
+      fail('Kết nối thất bại', (data && data.error) || ('Gateway trả về HTTP ' + response.status), (data && data.hint) || '');
+      return;
+    }
+
+    try {
+      if (window.opener) {
+        window.opener.postMessage({ type: 'MUSE_SESSION_EXTRACTED', apiKey: data.apiKey, account: data.account }, gateway);
+      }
+    } catch (e) { /* the key is still shown below */ }
+
+    var box = panel('#10b981', '');
+    var head = document.createElement('div');
+    head.style.cssText = 'font-weight:800;color:#10b981;font-size:14px;';
+    head.textContent = 'Đã kết nối và cấp API key';
+    var meta = document.createElement('div');
+    meta.style.cssText = 'margin-top:4px;color:#94a3b8;';
+    meta.textContent = ((data.account && data.account.email) || '') + ((data.account && data.account.status) ? ' · ' + data.account.status : '');
+    var keyBox = document.createElement('div');
+    keyBox.style.cssText = 'margin-top:10px;font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;background:rgba(255,255,255,.06);padding:8px 10px;border-radius:8px;color:#a7f3d0;';
+    keyBox.textContent = data.apiKey;
+    var actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;';
+    var copyBtn = document.createElement('button');
+    copyBtn.textContent = 'Sao chép API key';
+    copyBtn.style.cssText = 'background:#fff;color:#047857;border:none;padding:7px 14px;border-radius:7px;font-weight:700;cursor:pointer;font-size:12px;';
+    copyBtn.onclick = function () { copyText(data.apiKey, copyBtn); };
+    var openLink = document.createElement('a');
+    openLink.textContent = 'Mở Web App với key này';
+    openLink.href = gateway + '/?activated_key=' + encodeURIComponent(data.apiKey) + '&from=console';
+    openLink.target = '_blank';
+    openLink.rel = 'noopener';
+    openLink.style.cssText = 'background:rgba(255,255,255,.2);color:#fff;padding:7px 14px;border-radius:7px;text-decoration:none;font-weight:700;font-size:12px;';
+    var closeBtn = document.createElement('button');
+    closeBtn.textContent = '✕';
+    closeBtn.style.cssText = 'position:absolute;top:8px;right:10px;background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;';
+    closeBtn.onclick = function () { box.remove(); };
+    box.style.position = 'fixed';
+    actions.appendChild(copyBtn);
+    actions.appendChild(openLink);
+    box.appendChild(closeBtn);
+    box.appendChild(head);
+    box.appendChild(meta);
+    box.appendChild(keyBox);
+    box.appendChild(actions);
+    if (data.warning) {
+      var warn = document.createElement('div');
+      warn.style.cssText = 'margin-top:10px;color:#fbbf24;font-size:12px;';
+      warn.textContent = data.warning;
+      box.appendChild(warn);
+    }
+    if (!session.ok || !falco.ok) {
+      var note = document.createElement('div');
+      note.style.cssText = 'margin-top:8px;color:#94a3b8;font-size:11px;';
+      note.textContent = 'Ghi chú: /api/session ' + (session.ok ? 'OK' : 'lỗi') + ', /api/falco ' + (falco.ok ? 'OK' : 'lỗi') + ' — không ảnh hưởng tới API key.';
+      box.appendChild(note);
+    }
+    if (autoRedirect) {
+      var jump = document.createElement('div');
+      jump.style.cssText = 'margin-top:10px;color:#a7f3d0;font-size:12px;';
+      jump.textContent = 'Đang chuyển về Web App để kích hoạt key…';
+      box.appendChild(jump);
+      setTimeout(function () {
+        location.href = gateway + '/?activated_key=' + encodeURIComponent(data.apiKey) + '&from=mobile';
+      }, 1400);
+    }
+    console.log('[Muse] Kết nối thành công, API key:', data.apiKey);
+  })();
+}
+
+function buildMuseConnectCode(gateway, autoRedirect) {
+  return '(' + museConnectSnippet.toString() + ')(' + JSON.stringify(gateway) + ', ' + JSON.stringify(Boolean(autoRedirect)) + ');';
+}
+
+function buildMuseBookmarklet(gateway) {
+  return 'javascript:' + encodeURIComponent(buildMuseConnectCode(gateway, true));
 }
 
 function openDevToolsSnippetModal() {
   const modal = document.getElementById('modalDevToolsSnippet');
   const codeArea = document.getElementById('consoleSnippetCode');
   if (modal) modal.style.display = 'flex';
+  if (codeArea) codeArea.value = buildMuseConnectCode(window.location.origin);
+}
 
-  const gatewayUrl = window.location.origin;
-  const snippet = `(async()=>{try{console.log('⏳ Đang kết nối với API Muse 2026...');const s=await(await fetch('/api/session?vm_state=live')).json().catch(()=>({}));const f=await(await fetch('/api/falco')).json().catch(()=>({}));const uid=f?.user?.identifier||('user_'+Date.now().toString(36));const res=await fetch('${gatewayUrl}/api/auth/extract-session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cookieString:document.cookie,email:f?.user?.email||\`meta_\${uid}@muse.ai\`,meta_user:f?.user,quota:s?.quota||{total:1000000,used:20000,remaining:980000},plan:'Pro / Unlimited',vm_state:s?.vm_state||'RUNNING'})});const d=await res.json();if(d.success){console.log('🎉 KẾT NỐI THÀNH CÔNG! API Key:', d.apiKey);try{if(window.opener){window.opener.postMessage({type:'MUSE_SESSION_EXTRACTED',apiKey:d.apiKey,account:d.account},'*');}}catch(_){}const b=document.createElement('div');b.innerHTML='🎉 ĐÃ KẾT NỐI THÀNH CÔNG VỚI API MUSE 2026!<br><strong style="font-size:15px;color:#fef08a;display:block;margin:6px 0;">API Key: '+d.apiKey+'</strong><div style="display:flex;gap:8px;justify-content:center;margin-top:6px;"><button onclick="navigator.clipboard.writeText(\\''+d.apiKey+'\\');this.innerText=\\'✓ Đã sao chép!\\'" style="background:#fff;color:#047857;border:none;padding:6px 14px;border-radius:6px;font-weight:700;cursor:pointer;">📋 Sao chép Key</button><a href="${gatewayUrl}/?activated_key='+d.apiKey+'" target="_blank" style="color:#fff;background:rgba(255,255,255,0.25);padding:6px 14px;border-radius:6px;text-decoration:none;font-weight:700;">👉 Mở Web App</a></div>';b.style.cssText='position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:999999;background:linear-gradient(135deg,#059669,#10b981);color:#fff;padding:18px 28px;border-radius:14px;font-size:14px;font-weight:600;box-shadow:0 16px 40px rgba(0,0,0,0.45);font-family:sans-serif;text-align:center;line-height:1.6;border:1px solid rgba(255,255,255,0.3);';document.body.appendChild(b);setTimeout(()=>b.remove(),15000);}else{console.error('Lỗi:',d.error);alert('Lỗi: '+(d.error||'Không thể kết nối'));}}catch(e){console.error('Lỗi:',e);alert('Lỗi: '+e.message);}})();`;
-
-  if (codeArea) codeArea.value = snippet;
+function openCookieConnect() {
+  switchTab('tab-login');
+  closeDevToolsSnippetModal();
+  closeAndroidConnectModal();
+  const cookieBtn = document.getElementById('btnModeCookie');
+  if (cookieBtn) cookieBtn.click();
+  const form = document.getElementById('formCookie');
+  if (form && form.scrollIntoView) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const input = document.getElementById('inputCookieStr');
+  if (input) setTimeout(() => input.focus(), 350);
+  showNotice('Mở muse.ai → DevTools → Application → Cookies, sao chép toàn bộ cookie rồi dán vào ô bên dưới.', 'info');
 }
 
 function closeDevToolsSnippetModal() {
@@ -873,9 +1143,9 @@ function openAndroidConnectModal(initialTab = 'bookmarklet') {
   if (!modal) return;
   modal.style.display = 'flex';
 
-  // 1. Prepare Android Bookmarklet Code
+  // 1. Prepare Android Bookmarklet Code (same origin-guarded snippet as desktop)
   const gateway = window.location.origin;
-  const bookmarklet = `javascript:(async()=>{try{const g='${gateway}';const t=document.createElement('div');t.innerHTML='⏳ <strong>Đang kết nối Muse AI trên Android...</strong>';t.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999999;background:#0f172a;color:#38bdf8;border:2px solid #38bdf8;padding:14px 20px;border-radius:12px;font-size:14px;font-weight:600;font-family:sans-serif;box-shadow:0 12px 30px rgba(0,0,0,0.6);text-align:center;width:85%;max-width:360px;';document.body.appendChild(t);const s=await(await fetch('/api/session?vm_state=live')).json().catch(()=>({}));const f=await(await fetch('/api/falco')).json().catch(()=>({}));const uid=f?.user?.identifier||('android_'+Date.now().toString(36));const r=await fetch(g+'/api/auth/extract-session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cookieString:document.cookie,email:f?.user?.email||('meta_'+uid+'@muse.ai'),meta_user:f?.user,quota:s?.quota||{total:1000000,used:20000,remaining:980000},plan:'Pro / Unlimited',vm_state:s?.vm_state||'RUNNING'})});const d=await r.json();if(d.success){try{navigator.vibrate&&navigator.vibrate([100,50,100]);}catch(_){}t.style.borderColor='#10b981';t.style.color='#10b981';t.innerHTML='🎉 <strong>KẾT NỐI ANDROID THÀNH CÔNG!</strong><br><small style="color:#fff;display:block;margin:6px 0;">API Key: '+d.apiKey.slice(0,16)+'...<\/small><span style="font-size:12px;color:#a7f3d0;">Đang chuyển về Web App...<\/span>';setTimeout(()=>{window.location.href=g+'/?activated_key='+encodeURIComponent(d.apiKey)+'&from=android';},1400);}else{t.style.borderColor='#ef4444';t.style.color='#ef4444';t.innerHTML='❌ Lỗi: '+(d.error||'Không thể kết nối');setTimeout(()=>t.remove(),4000);}}catch(e){alert('Lỗi: '+e.message);}})();`;
+  const bookmarklet = buildMuseBookmarklet(gateway);
 
   const codeArea = document.getElementById('androidBookmarkletCode');
   if (codeArea) codeArea.value = bookmarklet;
@@ -1251,6 +1521,14 @@ function setPlaygroundMode(mode) {
   }
 }
 
+function makeImageError(message) {
+  const box = document.createElement('div');
+  box.className = 'image-card';
+  box.style.cssText = 'padding:16px;border:1px solid rgba(239,68,68,.45);background:rgba(127,29,29,.25);color:#fca5a5;font-size:13px;line-height:1.6;';
+  box.textContent = message;
+  return box;
+}
+
 async function generateImage() {
   const promptInput = document.getElementById('imagePrompt');
   const prompt = promptInput.value.trim();
@@ -1275,21 +1553,46 @@ async function generateImage() {
       body: JSON.stringify({ prompt, n: 1 })
     });
 
-    const data = await res.json();
-    if (data.data && data.data[0]) {
-      const card = document.createElement('div');
-      card.className = 'image-card';
-      card.innerHTML = `
-        <img src="${data.data[0].url}" alt="${prompt}" loading="lazy">
-        <div style="padding: 10px; font-size: 12px; color: var(--text-muted);">
-          <p><strong>Prompt:</strong> ${prompt}</p>
-          <a href="${data.data[0].url}" target="_blank" style="color: var(--primary); text-decoration: none; display: inline-block; margin-top: 6px;">Mở ảnh gốc ↗</a>
-        </div>
-      `;
-      container.prepend(card);
-    } else {
-      alert('Không nhận được ảnh: ' + (data.error?.message || 'Unknown error'));
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok || !data.data || !data.data[0]) {
+      const message = (data.error && data.error.message) || 'Máy chủ không trả về ảnh. Vui lòng thử lại.';
+      container.prepend(makeImageError(message));
+      alert(message);
+      return;
     }
+
+    const imageUrl = data.data[0].url;
+    const card = document.createElement('div');
+    card.className = 'image-card';
+
+    const img = document.createElement('img');
+    img.src = imageUrl;
+    img.alt = prompt;
+    img.loading = 'lazy';
+    img.addEventListener('error', () => {
+      card.replaceWith(makeImageError('Ảnh không tải được: dịch vụ tạo ảnh có thể đang bận. Prompt đã gửi: "' + prompt + '". Vui lòng thử lại sau.'));
+    });
+
+    const info = document.createElement('div');
+    info.style.cssText = 'padding: 10px; font-size: 12px; color: var(--text-muted);';
+    const promptLine = document.createElement('p');
+    const label = document.createElement('strong');
+    label.textContent = 'Prompt: ';
+    promptLine.appendChild(label);
+    promptLine.appendChild(document.createTextNode(prompt));
+    const link = document.createElement('a');
+    link.href = imageUrl;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Mở ảnh gốc ↗';
+    link.style.cssText = 'color: var(--primary); text-decoration: none; display: inline-block; margin-top: 6px;';
+
+    info.appendChild(promptLine);
+    info.appendChild(link);
+    card.appendChild(img);
+    card.appendChild(info);
+    container.prepend(card);
   } catch (e) {
     alert('Lỗi tạo ảnh: ' + e.message);
   } finally {
@@ -1820,6 +2123,42 @@ function drawWrappedSubtitle(ctx, text, x, y, maxWidth, lineHeight, textColor) {
   ctx.restore();
 }
 
+async function loadSceneFrameWithRetry(url, { attempts = 2, onWait } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'image/*' } });
+      const type = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (res.ok && type.startsWith('image/')) {
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        const loaded = await new Promise((resolve) => {
+          img.onload = () => resolve(true);
+          img.onerror = () => resolve(false);
+          img.src = objectUrl;
+        });
+        if (loaded) return img;
+        URL.revokeObjectURL(objectUrl);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        const wait = Number(data.retry_after) || Number(res.headers.get('retry-after')) || 30;
+        if (attempt < attempts - 1) {
+          const delayMs = DramaTimeline.retryDelayMs(wait);
+          if (onWait) onWait(Math.round(delayMs / 1000));
+          await new Promise(r => setTimeout(r, delayMs));
+        }
+      }
+    } catch (err) {
+      if (attempt >= attempts - 1) return null;
+      const delayMs = DramaTimeline.retryDelayMs(20);
+      if (onWait) onWait(Math.round(delayMs / 1000));
+      await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  return null;
+}
+
 async function composeAndRenderVideo(scenes) {
   const canvas = document.getElementById('dramaCanvas');
   const videoOverlay = document.getElementById('videoOverlayEmpty');
@@ -1838,52 +2177,38 @@ async function composeAndRenderVideo(scenes) {
   const width = canvas.width;
   const height = canvas.height;
 
-  // Pre-load photorealistic AI images with parallel loading
+  // Load scene frames one at a time through the validated proxy. Pollinations has a
+  // free-tier rate limit (about one image every 45 s), so firing them in parallel used
+  // to bake the "Free limit reached" placeholder into the film.
   const scenesToRender = scenes.slice(0, Math.min(scenes.length, 12));
   const loadedImages = [];
 
   const statusLabel = document.getElementById('pipelineProgressLabel');
-  if (statusLabel) statusLabel.textContent = `Đang tải khung hình AI điện ảnh... (0/${scenesToRender.length})`;
+  if (statusLabel) statusLabel.textContent = `Đang tạo khung hình 0/${scenesToRender.length} (tuần tự để tránh giới hạn dịch vụ ảnh)...`;
 
-  let loadedCount = 0;
-  await Promise.all(scenesToRender.map(async (s) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
+  for (let index = 0; index < scenesToRender.length; index++) {
+    const s = scenesToRender[index];
     const promptEnc = encodeURIComponent(s.visualPrompt || s.sceneName || 'cinematic drama');
-    const directAiUrl = s.imageUrl || s.aiImageUrl || `https://image.pollinations.ai/prompt/${promptEnc}?width=1280&height=720&nologo=true&seed=${s.clipNumber * 7919}`;
-    const fallback = `/api/drama/image?scene=${s.clipNumber}&prompt=${promptEnc}&title=${encodeURIComponent(s.sceneName || '')}`;
-    
-    img.src = directAiUrl;
+    const proxyUrl = `/api/drama/image?scene=${s.clipNumber}&prompt=${promptEnc}&title=${encodeURIComponent(s.sceneName || '')}`;
 
-    await new Promise(r => {
-      let done = false;
-      img.onload = () => {
-        if (!done) {
-          done = true;
-          loadedCount++;
-          if (statusLabel) statusLabel.textContent = `Đang tải khung hình AI... (${loadedCount}/${scenesToRender.length})`;
-          r();
-        }
-      };
-      img.onerror = () => {
-        if (img.src !== fallback) {
-          img.src = fallback;
-        } else if (!done) {
-          done = true;
-          r();
-        }
-      };
-      setTimeout(() => {
-        if (!done) {
-          done = true;
-          r();
-        }
-      }, 3500);
+    if (statusLabel) statusLabel.textContent = `Đang tạo khung hình ${index + 1}/${scenesToRender.length} (tuần tự)...`;
+
+    const img = await loadSceneFrameWithRetry(proxyUrl, {
+      attempts: 2,
+      onWait: (seconds) => {
+        if (statusLabel) statusLabel.textContent = `Dịch vụ tạo ảnh đang bận, chờ ${seconds}s rồi thử lại (${index + 1}/${scenesToRender.length})...`;
+      }
     });
 
-    loadedImages.push({ img, scene: s });
-  }));
+    if (!img) {
+      if (statusLabel) statusLabel.textContent = 'Không dựng được video: dịch vụ tạo ảnh đang bận.';
+      showNotice('Chưa dựng được video: dịch vụ tạo ảnh đang bận hoặc đã chạm giới hạn miễn phí. Không đưa ảnh chờ vào phim — vui lòng thử lại sau ít phút.', 'error');
+      return;
+    }
 
+    loadedImages.push({ img, scene: s });
+  }
+    
   // Preserve scene order
   loadedImages.sort((a, b) => a.scene.clipNumber - b.scene.clipNumber);
 
@@ -1919,7 +2244,7 @@ async function composeAndRenderVideo(scenes) {
   }
 
   // Animation timeline
-  const durationPerSceneMs = 3500; // 3.5s per scene
+  const durationPerSceneMs = DramaTimeline.sceneDurationMs(currentDramaProduction?.metadata?.clipSeconds);
   const totalScenes = loadedImages.length;
   const totalDurationMs = totalScenes * durationPerSceneMs;
   let startTime = performance.now();

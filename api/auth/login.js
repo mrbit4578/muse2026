@@ -84,21 +84,18 @@ module.exports = async function handler(req, res) {
       console.warn('[Muse Auth] Upstream direct call warning:', e.message);
     }
 
-    // 2. Synthesize & guarantee full Hatch session tokens required by Muse gateway
+    // 2. No token synthesis. A fabricated session used to be reported as live and
+    // then failed on every upstream call, which is exactly this flow's bug.
     const cleanEmail = email ? email.trim().toLowerCase() : 'user@muse.ai';
     const emailHash = crypto.createHash('sha256').update(cleanEmail).digest('hex');
 
     if (!sessionCookies.hatch_sess) {
-      sessionCookies.hatch_sess = `sess_${emailHash.slice(0, 24)}_${Date.now()}`;
-    }
-    if (!sessionCookies.hatch_gw) {
-      sessionCookies.hatch_gw = `gw_${crypto.randomBytes(16).toString('hex')}`;
-    }
-    if (!sessionCookies.hatch_vml) {
-      sessionCookies.hatch_vml = `vml_${crypto.randomBytes(16).toString('hex')}`;
-    }
-    if (!sessionCookies.hatch_native_auth_device) {
-      sessionCookies.hatch_native_auth_device = `dev_${crypto.randomUUID()}`;
+      return res.status(502).json({
+        success: false,
+        code: 'UPSTREAM_LOGIN_FAILED',
+        error: 'Máy chủ Muse không trả về cookie phiên (hatch_sess) cho lần đăng nhập này, nên chưa thể xác thực tài khoản.',
+        hint: 'Cách chắc chắn nhất: đăng nhập https://muse.ai trên trình duyệt, rồi dùng tab "Dán Cookie / Session" để kết nối bằng cookie phiên thật.'
+      });
     }
 
     // 3. Generate unique OpenAI-compatible API Key
@@ -111,7 +108,9 @@ module.exports = async function handler(req, res) {
       apiKey: apiKey,
       cookies: sessionCookies,
       cookieString: Object.entries(sessionCookies).map(([k, v]) => `${k}=${v}`).join('; '),
-      status: 'active',
+      status: 'Live (đăng nhập trực tiếp)',
+      connected: true,
+      missingTokens: ['hatch_sess', 'hatch_gw', 'hatch_vml', 'hatch_native_auth_device'].filter(k => !sessionCookies[k]),
       plan: userProfile.plan || 'Pro / Unlimited',
       quota: {
         total: 1000000,

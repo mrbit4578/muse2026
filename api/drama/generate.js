@@ -1,5 +1,6 @@
 // API Handler: Full Vietnamese Drama Production Engine with Muse API Key
 const crypto = require('crypto');
+const { normalizePrompt } = require('../lib/prompt-text');
 
 if (!global.__MUSE_ACCOUNTS) {
   global.__MUSE_ACCOUNTS = new Map();
@@ -47,19 +48,20 @@ module.exports = async function handler(req, res) {
     } = req.body || {};
 
     const totalClips = Math.max(3, Math.min(40, Math.ceil((durationMinutes * 60) / clipSeconds)));
-    console.log(`[Drama Engine] Producing "${title || idea.slice(0, 30)}..." using API Key: ${apiKey.slice(0, 10)}...`);
+    console.log(`[Drama Engine] Producing "${title || idea.slice(0, 30)}..." (${account ? 'library key' : 'guest/request key'})`);
 
-    const productionTitle = title || deriveTitleFromIdea(idea, genre);
+    const storyboard = await generateStoryboard({ idea, genre, totalClips, clipSeconds, ending });
+    const productionTitle = title || storyboard.title || deriveTitleFromIdea(idea);
 
-    // 1. Synthesize 3-act story, prompts, scenes
+    // 1. Build the scene list from the storyboard written for this idea
     const scenes = [];
     const prompts = [];
 
-    const storySummary = `Bộ phim "${productionTitle}" xoay quanh câu chuyện ${idea}. Trải qua bao uất ức và những lời sỉ nhục cay đắng, sự thật về thân phận cuối cùng đã được phơi bày tại thời khắc quyết định, đem lại bài học nhân quả sâu sắc.`;
+    const storySummary = `Bộ phim "${productionTitle}" dựa trên ý tưởng: ${idea}. Kịch bản gồm ${totalClips} phân cảnh, mỗi phân cảnh ${clipSeconds} giây, kết thúc theo hướng: ${ending}.`;
 
     let fullStoryMarkdown = `# ${productionTitle}\n\n`;
     fullStoryMarkdown += `**Thể loại:** ${genre} | **Thời lượng:** ${durationMinutes} phút (${totalClips} phân cảnh, ${clipSeconds}s/clip)\n`;
-    fullStoryMarkdown += `**Giọng dẫn chuyện:** ${narratorAccent} | **API Key khởi tạo:** \`${apiKey.slice(0, 14)}...\`\n\n`;
+    fullStoryMarkdown += `**Giọng dẫn chuyện:** ${narratorAccent} | **Nguồn kịch bản:** ${storyboard.source === 'ai' ? 'AI viết theo ý tưởng' : 'dựng từ ý tưởng (AI không phản hồi)'}\n\n`;
     fullStoryMarkdown += `## Tóm tắt cốt truyện:\n${storySummary}\n\n`;
     fullStoryMarkdown += `## Bảng phân vai giọng đọc (Voice Registry):\n`;
     fullStoryMarkdown += `- **NARRATOR_001:** Người dẫn chuyện (${narratorAccent})\n`;
@@ -79,56 +81,15 @@ module.exports = async function handler(req, res) {
       let cameraMotion = 'cinematic slow push-in, 35mm lens';
       let lightingDesc = 'moody dramatic chiaroscuro lighting';
 
-      if (i === 1) {
-        act = 1;
-        sceneName = 'Mở đầu: Đêm tiệc mừng thọ định mệnh';
-        visualEn = 'A luxurious banquet hall in Hanoi with lavish decorations, close-up shot of a humble faded delivery jacket placed on a chair edge, contrast between gold luxury and humble clothing';
-        narrationVi = 'Ba năm làm rể nhà họ Trần, Minh chưa từng nghĩ sự nhẫn nhịn của mình lại bị xem là thứ hèn mọn để người khác giẫm đạp.';
-        dialogueVi = 'Thằng xe ôm rách nát như mày, có tư cách gì bước chân vào sảnh chính nhà họ Trần?';
-        charName = 'BÀ_TRẦN';
-        cameraMotion = 'slow tracking shot across the banquet table';
-        lightingDesc = 'warm golden ambient light contrasting with harsh cold shadows';
-      } else if (i === Math.floor(totalClips * 0.3)) {
-        act = 2;
-        sceneName = 'Leo thang: Sự sỉ nhục lên đến đỉnh điểm';
-        visualEn = 'A luxury champagne glass dropped and shattered on glossy marble floor, liquid splashing, expensive dress shoes stepping past dismissively';
-        narrationVi = 'Từng lời nhục mạ trút xuống như nhát dao, nhưng ánh mắt Minh vẫn lạnh lùng đến kỳ lạ. Cơn thịnh nộ đang âm ỉ thức giấc.';
-        dialogueVi = 'Đừng nói nhiều nữa, ký vào đơn ly hôn này rồi cút khỏi đây ngay lập tức!';
-        charName = 'ÔNG_QUỐC';
-        cameraMotion = 'low-angle static shot focusing on shattered glass';
-      } else if (i === Math.floor(totalClips * 0.5)) {
-        act = 2;
-        sceneName = 'Cú lật ngược tình thế: Cuộc điện thoại bí mật';
-        visualEn = 'Rear view of a man stepping outside onto a rainy balcony under city neon glow, holding a sleek black smartphone, confident silhouette';
-        narrationVi = 'Bước ra khỏi cánh cửa xa hoa, một cuộc gọi ngắn gọn được kết nối. Kẻ săn mồi thực sự bắt đầu giăng lưới.';
-        dialogueVi = 'Chủ tịch, toàn bộ cổ phần tập đoàn đã chuyển giao xong. Chúng tôi đang chờ lệnh ngài.';
-        charName = 'TRỢ_LÝ_LONG';
-        cameraMotion = 'slow pull-back revealing modern city skyline at night';
-      } else if (i === Math.floor(totalClips * 0.8)) {
-        act = 3;
-        sceneName = 'Cao trào: Sự thật chấn động phơi bày';
-        visualEn = 'An official black leather folder opened on table showing billion-dollar ownership seal and stamp, trembling hands of wealthy family members';
-        narrationVi = 'Khi đoàn xe đen sang trọng dừng trước sảnh và vị tổng giám đốc cúi đầu kính cẩn, cả dòng họ mới bàng hoàng nhận ra sai lầm chết người.';
-        dialogueVi = 'Không... không thể nào! Làm sao nó có thể là Chủ tịch tập đoàn Thiên Ân được?';
-        charName = 'BÀ_TRẦN';
-        cameraMotion = 'rapid slow-motion tilt up from contract to shocked faces';
-      } else if (i === totalClips) {
-        act = 3;
-        sceneName = 'Hồi kết: Bài học nhân quả đắt giá';
-        visualEn = 'Silhouetted Vietnamese man in tailored bespoke suit walking down grand staircase of marble hall, confident stride, morning sunlight pouring in';
-        narrationVi = 'Gieo nhân nào gặt quả nấy. Kẻ tham lam rốt cuộc trắng tay, còn người kiên cường đã bước lên đỉnh cao xứng đáng.';
-        dialogueVi = 'Ba năm qua, ân nghĩa đã trả đủ. Từ nay họ Trần và tôi, ân đoạn nghĩa tuyệt!';
-        charName = 'MINH';
-        cameraMotion = 'epic slow forward track following subject into sunlight';
-      } else {
-        const step = i < totalClips * 0.4 ? 1 : i < totalClips * 0.75 ? 2 : 3;
-        act = step;
-        sceneName = `Hồi ${act}: Diễn biến phân đoạn ${i}`;
-        visualEn = `Atmospheric Vietnamese cinematic scene, realistic props representing family conflict and tension, rain or moody interior`;
-        narrationVi = `Sự việc ngày một căng thẳng khi những toan tính đen tối dần lộ diện dưới ánh đèn hoa lệ.`;
-        dialogueVi = `Các người nhất định sẽ phải trả giá cho những việc mình đã làm!`;
-        charName = i % 2 === 0 ? 'MINH' : 'BÀ_TRẦN';
-      }
+      const planned = storyboard.scenes[i - 1];
+      sceneName = planned.sceneName;
+      visualEn = planned.visualEn;
+      narrationVi = planned.narrationVi;
+      dialogueVi = planned.dialogueVi;
+      charName = planned.charName || 'NHÂN VẬT CHÍNH';
+      cameraMotion = planned.cameraMotion || cameraMotion;
+      lightingDesc = planned.lightingDesc || lightingDesc;
+      act = planned.act || (i <= totalClips * 0.33 ? 1 : i <= totalClips * 0.75 ? 2 : 3);
 
       // Muse AI formatted prompt
       const promptLine = `PROMPT ${numStr} | SCENE: ${sceneName} | VISUAL: ${visualEn} | ACTION: slow deliberate movement | CAMERA: ${cameraMotion} | LIGHTING: ${lightingDesc} | AUDIO MODE=${audioMode} | NARRATOR VOICE LOCK: NARRATOR_001 ${narratorAccent} | 00:00-00:08 NARRATION OWNER=NARRATOR_001 TEXT="${narrationVi}" | 00:08-00:13 CHARACTER_DIALOGUE OWNER=VOICE_001 NAME=${charName} TEXT="${dialogueVi}" | AMBIENCE: subtle dramatic strings and rain | SPEAKER FIREWALL: active | IVS: independent | NEGATIVE: no on-screen speech, no visible mouth movement, no lip-sync, no morphing, no floating objects, no extra limbs, no subtitles.`;
@@ -139,7 +100,7 @@ module.exports = async function handler(req, res) {
       const imagePrompt = `Cinematic still from Vietnamese drama film, ${visualEn}, 35mm anamorphic lens, shot on Arri Alexa, cinematic lighting, 8k resolution, highly detailed, photorealistic`;
 
       // Real Photorealistic AI Image URL (High-definition 1280x720, Arri Alexa 35mm cinematic still)
-      const cleanVisual = String(visualEn).replace(/[^a-zA-Z0-9\s,.-]/g, ' ').trim();
+      const cleanVisual = normalizePrompt(visualEn);
       const realisticPrompt = encodeURIComponent(`cinematic dramatic still, ${cleanVisual}, masterpiece, highly detailed, photorealistic 8k, award winning film cinematography, 35mm photograph, shot on Arri Alexa`);
       const seed = (i * 7919 + 101) % 999999;
       const realAiUrl = `https://image.pollinations.ai/prompt/${realisticPrompt}?width=1280&height=720&nologo=true&seed=${seed}`;
@@ -209,12 +170,98 @@ module.exports = async function handler(req, res) {
   }
 };
 
-function deriveTitleFromIdea(idea, genre) {
-  if (idea.includes('xe ôm') || idea.includes('chàng rể')) return 'Thân Phận Thật Của Chàng Rể Xe Ôm';
-  if (idea.includes('mẹ chồng') || idea.includes('nàng dâu')) return 'Nước Mắt Nàng Dâu Hào Môn';
-  if (idea.includes('ve chai') || idea.includes('mẹ đơn thân')) return 'Tình Mẹ Nơi Phồn Hoa';
-  if (genre.includes('Tổng tài')) return 'Sự Trở Lại Của Vị Chủ Tịch Ẩn Thân';
-  return 'Nợ Duyên Sau Cánh Cửa Hào Môn';
+function deriveTitleFromIdea(idea) {
+  const clean = normalizePrompt(idea);
+  if (!clean) return 'Phim Ngắn Muse';
+  const sentence = clean.split(/[.!?]/)[0].trim();
+  const short = sentence.length > 72 ? `${sentence.slice(0, 69).trimEnd()}…` : sentence;
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
+
+const PHASE_LABELS = ['Mở đầu', 'Diễn biến', 'Cao trào', 'Hồi kết'];
+
+// Scenes written from the user's own idea when the AI writer is unreachable.
+// No default plot: every line carries the idea the user typed.
+function buildIdeaScenes({ idea, totalClips, ending }) {
+  const shortIdea = normalizePrompt(idea, 90);
+  const visuals = [
+    `Establishing cinematic shot of ${shortIdea}, setting the scene, Vietnamese drama, 35mm anamorphic`,
+    `Closer shot developing ${shortIdea}, rising tension, natural light, cinematic`,
+    `Dramatic close-up at the peak of ${shortIdea}, strong emotion, chiaroscuro lighting`,
+    `Wide closing shot of ${shortIdea}, resolution, atmospheric light`
+  ];
+  const narrations = [
+    `Câu chuyện bắt đầu: ${shortIdea}.`,
+    `Diễn biến: ${shortIdea} — mọi thứ dần căng thẳng hơn.`,
+    `Cao trào: đúng lúc ${shortIdea}, mọi chuyện vỡ lẽ.`,
+    `Hồi kết: ${shortIdea} khép lại với kết thúc ${ending || 'lắng đọng'}.`
+  ];
+
+  return Array.from({ length: totalClips }, (_, index) => {
+    const phaseIndex = Math.min(PHASE_LABELS.length - 1, Math.floor((index * PHASE_LABELS.length) / totalClips));
+    return {
+      sceneName: `${PHASE_LABELS[phaseIndex]}: ${shortIdea}`,
+      visualEn: visuals[phaseIndex],
+      narrationVi: narrations[phaseIndex],
+      dialogueVi: phaseIndex === 2 ? 'Mọi chuyện đã đi quá xa rồi!' : 'Chúng ta phải quyết định ngay bây giờ.',
+      charName: 'NHÂN VẬT CHÍNH',
+      act: phaseIndex + 1
+    };
+  });
+}
+
+function coerceScene(raw, index) {
+  if (!raw || typeof raw !== 'object') return null;
+  const visualEn = normalizePrompt(raw.visualEn || raw.visual || '', 500);
+  const narrationVi = normalizePrompt(raw.narrationVi || raw.narration || '', 500);
+  if (!visualEn || !narrationVi) return null;
+  return {
+    sceneName: normalizePrompt(raw.sceneName || `Phân cảnh ${index + 1}`, 120),
+    visualEn,
+    narrationVi,
+    dialogueVi: normalizePrompt(raw.dialogueVi || raw.dialogue || '', 300),
+    charName: normalizePrompt(raw.charName || 'NHÂN VẬT CHÍNH', 60).toUpperCase(),
+    act: Number(raw.act) || Math.min(3, Math.floor(index / 2) + 1)
+  };
+}
+
+async function requestStoryboard({ idea, genre, totalClips, clipSeconds, ending }) {
+  const instruction = `You are a Vietnamese short-drama screenwriter. Write exactly ${totalClips} scenes (${clipSeconds}s each) for this idea: "${idea}". Genre: ${genre}. Ending: ${ending}. Return ONLY JSON: {"title":"...","scenes":[{"sceneName":"...","visualEn":"English visual description","narrationVi":"Vietnamese narration","dialogueVi":"Vietnamese line","charName":"NAME"}]}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch(`https://text.pollinations.ai/${encodeURIComponent(instruction)}?model=openai`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/plain' }
+    });
+    if (!response.ok) return null;
+    const text = await response.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start === -1 || end <= start) return null;
+    const parsed = JSON.parse(text.slice(start, end + 1));
+    const scenes = (Array.isArray(parsed.scenes) ? parsed.scenes : []).map(coerceScene).filter(Boolean);
+    if (!scenes.length) return null;
+    return { title: normalizePrompt(parsed.title || '', 80), scenes };
+  } catch (error) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generateStoryboard({ idea, genre, totalClips, clipSeconds, ending }) {
+  const ai = await requestStoryboard({ idea, genre, totalClips, clipSeconds, ending });
+  if (ai && ai.scenes.length) {
+    const scenes = ai.scenes.slice(0, totalClips);
+    while (scenes.length < totalClips) {
+      const extra = buildIdeaScenes({ idea, totalClips: totalClips - scenes.length, ending });
+      scenes.push(...extra);
+    }
+    return { title: ai.title || deriveTitleFromIdea(idea), scenes, source: 'ai' };
+  }
+  return { title: deriveTitleFromIdea(idea), scenes: buildIdeaScenes({ idea, totalClips, ending }), source: 'fallback' };
 }
 
 function buildSrtSubtitles(scenes, clipSeconds = 15) {
@@ -248,3 +295,8 @@ function buildSrtSubtitles(scenes, clipSeconds = 15) {
 
   return srt;
 }
+
+module.exports.generateStoryboard = generateStoryboard;
+module.exports.buildIdeaScenes = buildIdeaScenes;
+module.exports.deriveTitleFromIdea = deriveTitleFromIdea;
+module.exports.coerceScene = coerceScene;

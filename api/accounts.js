@@ -171,7 +171,9 @@ module.exports = async function handler(req, res) {
           lastActive: acc.lastActive,
           lastChecked: acc.lastChecked || null,
           latencyMs: acc.latencyMs || null,
-          liveVerified: acc.liveVerified !== false,
+          connected: acc.connected !== false,
+          liveVerified: Boolean(acc.liveVerified),
+          missingTokens: acc.missingTokens || [],
           vmState: acc.vmState || 'STANDBY'
         });
       }
@@ -252,7 +254,9 @@ module.exports = async function handler(req, res) {
                 cookieString: item.cookieString || '',
                 plan: item.plan || 'Pro / Unlimited',
                 quota: item.quota || { total: 1000000, used: 0, remaining: 1000000 },
-                status: item.status || 'Sẵn sàng'
+                status: item.status || 'Đã kết nối',
+                connected: true,
+                liveVerified: Boolean((item.cookies || {}).hatch_sess)
               };
               global.__MUSE_ACCOUNTS.set(accRecord.id, accRecord);
               global.__MUSE_ACCOUNTS.set(accRecord.apiKey, accRecord);
@@ -304,16 +308,21 @@ module.exports = async function handler(req, res) {
       const accId = isMeta ? deterministicId : (existing?.id || id || deterministicId);
       const accKey = isMeta ? deterministicKey : (existing?.apiKey || apiKey || deterministicKey);
 
+      const mergedCookies = cookies || existing?.cookies || {};
+      const liveVerified = Boolean(mergedCookies.hatch_sess) || Boolean(existing?.liveVerified);
+
       const accRecord = {
         id: accId,
         email: cleanEmail,
         apiKey: accKey,
-        cookies: cookies || existing?.cookies || {},
+        cookies: mergedCookies,
         cookieString: cookieString || existing?.cookieString || '',
         plan: plan || existing?.plan || 'Pro / Unlimited',
         quota: quota || existing?.quota || { total: 1000000, used: 0, remaining: 1000000 },
-        status: existing?.status || 'Sẵn sàng',
-        liveVerified: true,
+        status: liveVerified ? (existing?.status?.startsWith('Live') ? existing.status : 'Live (Trình duyệt Chrome)') : 'Đã kết nối (thiếu hatch_sess)',
+        connected: true,
+        liveVerified,
+        missingTokens: ['hatch_sess', 'hatch_gw', 'hatch_vml', 'hatch_native_auth_device'].filter(k => !mergedCookies[k]),
         createdAt: existing?.createdAt || new Date().toISOString(),
         lastActive: new Date().toISOString()
       };

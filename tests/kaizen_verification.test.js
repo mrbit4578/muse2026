@@ -69,17 +69,16 @@ async function runTests() {
   });
 
   // TEST 3: api/v1/videos POST generation
-  await test('api/v1/videos POST creates video task with duration & aspect_ratio', async () => {
+  await test('api/v1/videos POST refuses video creation instead of faking a completed video', async () => {
     const videosHandler = require('../api/v1/videos');
     const { req, res, resData } = mockReqRes({
       method: 'POST',
       body: { prompt: 'Vietnamese cinematic drama night scene', duration: 15, aspect_ratio: '16:9' }
     });
     await videosHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    assert.strictEqual(resData.body.object, 'video');
-    assert.strictEqual(resData.body.status, 'completed');
-    assert.strictEqual(resData.body.data[0].duration, 15);
+    assert.strictEqual(resData.statusCode, 501);
+    assert.strictEqual(resData.body.error.code, 'VIDEO_NOT_SUPPORTED');
+    assert.strictEqual(resData.body.data, undefined);
   });
 
   // TEST 4: api/auth/mailtm-otp safe navigation
@@ -407,7 +406,8 @@ async function runTests() {
     assert(scene1.imageUrl.includes('image.pollinations.ai') || scene1.imageUrl.startsWith('http'));
     assert(scene1.imageUrl.includes('photorealistic') || scene1.imagePrompt.includes('photorealistic'));
 
-    // Video generation test
+    // Video generation is not supported: the gateway must say so instead of
+    // returning a Pollinations still image labelled as a completed video.
     const videoRun = mockReqRes({
       method: 'POST',
       body: {
@@ -417,10 +417,9 @@ async function runTests() {
       }
     });
     await videosHandler(videoRun.req, videoRun.res);
-    assert.strictEqual(videoRun.resData.statusCode, 200);
-    assert.strictEqual(videoRun.resData.body.status, 'completed');
-    assert.strictEqual(videoRun.resData.body.data[0].content_type, 'image/jpeg');
-    assert(videoRun.resData.body.data[0].url.includes('image.pollinations.ai'));
+    assert.strictEqual(videoRun.resData.statusCode, 501);
+    assert.strictEqual(videoRun.resData.body.error.code, 'VIDEO_NOT_SUPPORTED');
+    assert.strictEqual(videoRun.resData.body.data, undefined);
   });
 
   // Summary

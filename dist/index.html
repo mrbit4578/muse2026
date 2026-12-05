@@ -41,7 +41,7 @@
           <strong id="gwStatus">Đang kết nối...</strong>
         </div>
         <div class="metric-pill">
-          <span class="metric-label">Tài khoản Live:</span>
+          <span class="metric-label">Đã kết nối:</span>
           <strong id="accCount">0</strong>
         </div>
         <button type="button" class="btn-secondary" onclick="openAndroidConnectModal()" style="padding: 6px 12px; font-size: 12px; background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; border-radius: var(--radius-sm);" title="Kết nối tài khoản trên điện thoại Android">
@@ -100,23 +100,26 @@
               </div>
               <div>
                 <h3 style="font-size: 16px; font-weight: 700; color: #fff; margin-bottom: 4px; display: flex; align-items: center; gap: 8px;">
-                  Tự động kết nối qua trình duyệt Chrome
+                  Kết nối tài khoản Muse
                   <span id="chromeStatusPill" class="metric-pill" style="font-size: 11px; padding: 2px 8px; border-color: rgba(56, 189, 248, 0.3);">
                     <span class="dot live" style="background: #38bdf8;"></span>
                     <span id="chromeStatusText">Sẵn sàng kết nối Muse</span>
                   </span>
                 </h3>
                 <p style="font-size: 13px; color: var(--text-muted); margin: 0;">
-                  Nếu bạn đang mở tab <code>https://muse.ai</code> trong Chrome, hệ thống sẽ tự động bắt phiên tài khoản thật và tạo API Key Live ngay lập tức.
+                  Cách chắc nhất: mở <code>https://muse.ai</code> → DevTools → Application → Cookies, sao chép toàn bộ rồi bấm <strong>Kết nối bằng Cookie</strong>. Không cần dán code, không phụ thuộc tiện ích.
                 </p>
               </div>
             </div>
             <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-              <button type="button" class="btn-primary" onclick="triggerChromeAutoConnect()" id="btnAutoConnectChrome" style="background: linear-gradient(135deg, #0ea5e9 0%, #3b82f6 100%); font-weight: 700; padding: 10px 18px; box-shadow: 0 4px 14px rgba(14, 165, 233, 0.4);">
-                ⚡ Tự động kết nối ngay
+              <button type="button" class="btn-primary" onclick="openCookieConnect()" id="btnCookieConnect" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); font-weight: 700; padding: 10px 18px; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.4);">
+                🔑 Kết nối bằng Cookie
+              </button>
+              <button type="button" class="btn-secondary" onclick="triggerChromeAutoConnect()" id="btnAutoConnectChrome" style="font-size: 12px;">
+                ⚡ Tự động (tiện ích Chrome)
               </button>
               <button type="button" class="btn-secondary" onclick="openDevToolsSnippetModal()" style="font-size: 12px;">
-                📋 Dán 1-Click Console
+                💻 Console (nâng cao)
               </button>
               <button type="button" class="btn-secondary" onclick="openAndroidConnectModal()" style="font-size: 12px; background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); font-weight: 600;">
                 📱 Kết nối trên Android
@@ -169,9 +172,14 @@
             <!-- Form Cookie Paste -->
             <form id="formCookie" class="auth-form" style="display: none;">
               <div class="form-group">
-                <label>Dán chuỗi Cookie từ tab muse.ai (F12 hoặc Extension)</label>
+                <label>Email tài khoản Muse (không bắt buộc)</label>
+                <input type="email" id="inputCookieEmail" placeholder="ban@example.com" autocomplete="email">
+                <small class="field-hint">Nhập email để API key gắn đúng tài khoản; bỏ trống thì key gắn với tài khoản mặc định.</small>
+              </div>
+              <div class="form-group">
+                <label>Dán chuỗi Cookie từ tab muse.ai (DevTools → Application → Cookies)</label>
                 <textarea id="inputCookieStr" rows="4" placeholder="hatch_sess=...; hatch_gw=...; hatch_vml=...; hatch_native_auth_device=..."></textarea>
-                <small class="field-hint">Hệ thống tự động lọc ra các token quan trọng của Muse và kích hoạt API ngay.</small>
+                <small class="field-hint">Sao chép toàn bộ cookie (cách này thấy cả cookie HttpOnly). Hệ thống lọc ra các token Muse và cấp API key ngay.</small>
               </div>
 
               <button type="submit" class="btn-primary" id="btnSubmitCookie">
@@ -433,6 +441,9 @@
                     <h3>Sẵn sàng sản xuất Phim Drama</h3>
                     <p style="font-size: 13px; color: var(--text-muted); max-width: 450px;">
                       Nhấn nút <strong>"🚀 TẠO PHIM DRAMA TRỌN GÓI"</strong> ở bảng bên trái. Hệ thống sẽ tự động ghép ảnh Ken Burns, lồng tiếng voiceover tiếng Việt và phụ đề phim!
+                    </p>
+                    <p style="font-size: 12px; color: var(--text-muted); max-width: 470px; margin-top: 8px; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 8px;">
+                      Lưu ý: video là dạng <strong>Ken Burns (zoom/pan trên ảnh tĩnh) + phụ đề + thuyết minh</strong>, không phải cảnh động thật. Thời lượng video khớp thời lượng bạn chọn; khung hình được tạo tuần tự nên có thể mất vài phút nếu dịch vụ ảnh miễn phí đang giới hạn.
                     </p>
                   </div>
                 </div>
@@ -819,28 +830,34 @@
       </div>
 
       <p style="font-size: 13px; color: var(--text-muted); line-height: 1.6; margin-bottom: 14px;">
-        Vì bạn đang mở sẵn tab <strong>https://muse.ai</strong> (kèm DevTools F12 như trong hình), đây là cách nhanh nhất để kết nối tài khoản thật mà <strong>không cần cài bất kỳ tiện ích nào</strong>:
+        Cách này dành cho người muốn tự chạy mã. Mã mới <strong>tự kiểm tra trang đang chạy</strong>: nếu không phải tab <code>https://muse.ai</code> đã đăng nhập, nó sẽ báo rõ bằng tiếng Việt thay vì lỗi <em>Failed to fetch</em> khó hiểu.
       </p>
 
       <div style="background: rgba(14, 165, 233, 0.1); border-left: 3px solid #38bdf8; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px;">
         <div style="font-size: 12px; color: #e2e8f0; line-height: 1.6;">
           <strong>Hướng dẫn 3 bước:</strong>
-          <br>1. Bấm nút <strong>"📋 Sao chép mã 1-Click"</strong> bên dưới.
-          <br>2. Chuyển sang tab <strong>muse.ai</strong> (nơi bạn đang mở F12 DevTools).
-          <br>3. Bấm vào tab <strong>Console</strong>, dán mã vào và gõ <strong>Enter</strong>.
+          <br>1. Bấm <strong>"📋 Sao chép mã"</strong> bên dưới.
+          <br>2. Mở tab <strong>https://muse.ai</strong> và đăng nhập (không chạy trên chrome://new-tab-page hay trang tìm kiếm).
+          <br>3. Bấm <strong>F12 → Console</strong>, dán mã và gõ <strong>Enter</strong>.
+          <br><span style="color: #fbbf24;">Lưu ý:</span> dán vào Console, không dán vào thanh địa chỉ (Chrome sẽ xóa chữ <code>javascript:</code>).
         </div>
       </div>
 
       <div class="form-group" style="margin-bottom: 16px;">
-        <label style="font-size: 12px; font-weight: 600; color: #38bdf8;">Đoạn mã tự động kết nối (Chạy tại Console của tab muse.ai):</label>
+        <label style="font-size: 12px; font-weight: 600; color: #38bdf8;">Đoạn mã tự động kết nối (chạy tại Console của tab muse.ai):</label>
         <textarea id="consoleSnippetCode" rows="4" readonly style="width: 100%; font-family: var(--font-mono); font-size: 11px; background: rgba(0,0,0,0.7); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); padding: 12px; border-radius: 8px; resize: none;"></textarea>
       </div>
 
-      <div style="display: flex; justify-content: flex-end; gap: 10px;">
-        <button type="button" class="btn-secondary" onclick="closeDevToolsSnippetModal()">Đóng</button>
-        <button type="button" class="btn-primary" onclick="copyConsoleSnippet()" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); font-weight: 700; padding: 8px 16px;">
-          📋 Sao chép đoạn mã 1-Click
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <button type="button" class="btn-secondary" onclick="openCookieConnect()" style="font-size: 12px;">
+          🔑 Dùng cách dán Cookie (ổn định hơn)
         </button>
+        <div style="display: flex; gap: 10px;">
+          <button type="button" class="btn-secondary" onclick="closeDevToolsSnippetModal()">Đóng</button>
+          <button type="button" class="btn-primary" onclick="copyConsoleSnippet()" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); font-weight: 700; padding: 8px 16px;">
+            📋 Sao chép mã
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -947,6 +964,7 @@
     </div>
   </div>
 
+  <script src="drama-timeline.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
