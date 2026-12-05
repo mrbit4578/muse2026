@@ -136,6 +136,9 @@ async function startMockMuseGateway(options = {}) {
     noReply: false,
     failChatStream: false,
     failTunnel: false,
+    blockPlainNode: false,
+    bridgeAuthCalls: 0,
+    lastAuthHeaders: null,
     authCalls: 0,
     sessionCalls: 0,
     hatchTokenCalls: 0,
@@ -163,17 +166,31 @@ async function startMockMuseGateway(options = {}) {
       };
       const hasCookie = /hatch_sess=/.test(String(req.headers.cookie || ''));
       const authorized = String(req.headers.authorization || '') === `Bearer ${accessToken}`;
+      const userAgent = String(req.headers['user-agent'] || '');
+      const browserHeaders = userAgent.includes('Macintosh')
+        && userAgent.includes('Chrome/153')
+        && req.headers['sec-fetch-mode'] === 'cors'
+        && req.headers['sec-fetch-dest'] === 'empty'
+        && !req.headers.authorization;
+      const fromBridge = req.headers['x-muse-bridge-test'] === '1';
 
       if (req.url === '/api/auth/check' && req.method === 'POST') {
         state.authCalls += 1;
+        state.lastAuthHeaders = { ...req.headers };
+        if (fromBridge) state.bridgeAuthCalls += 1;
+        if (state.blockPlainNode && !fromBridge) return send(403, { error: 'Forbidden' });
         if (state.failAuth) return send(401, { error: 'invalid session' });
         if (!hasCookie) return send(401, { error: 'missing cookie' });
+        // muse.ai's edge only serves browser-shaped requests.
+        if (!browserHeaders) return send(403, { error: 'Forbidden' });
         return send(200, { access_token: accessToken });
       }
       if (req.url === '/api/session' && req.method === 'GET') {
         state.sessionCalls += 1;
+        state.lastSessionHeaders = { ...req.headers };
         if (state.failSession) return send(401, { error: 'session expired' });
-        if (!authorized) return send(401, { error: 'unauthorized' });
+        if (req.headers.authorization) return send(400, { error: 'session takes cookie only' });
+        if (!hasCookie) return send(401, { error: 'missing cookie' });
         return send(200, { vm_id: vmId });
       }
       if (req.url === '/api/hatch/token' && req.method === 'POST') {
@@ -187,6 +204,12 @@ async function startMockMuseGateway(options = {}) {
       }
       return send(404, { error: 'unknown mock path' });
     });
+  });
+
+  const sockets = new Set();
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
   });
 
   server.on('upgrade', (req, socket) => {
@@ -296,7 +319,13 @@ async function startMockMuseGateway(options = {}) {
     wsBase: `ws://127.0.0.1:${port}`,
 
     state,
-    close: () => new Promise(resolve => server.close(resolve))
+    close: () => new Promise(resolve => {
+      for (const socket of sockets) {
+        try { socket.destroy(); } catch (err) { /* already closed */ }
+      }
+      sockets.clear();
+      server.close(() => resolve());
+    })
   };
 }
 

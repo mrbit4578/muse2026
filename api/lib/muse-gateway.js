@@ -13,9 +13,11 @@
 
 const crypto = require('crypto');
 const { NoiseXX } = require('./noise-xx');
+const { BridgeWebSocket, authViaBridge } = require('./muse-auth-bridge');
 
 const PROTOCOL_NAME = 'Noise_XX_25519_AESGCM_SHA256';
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+// Same browser identity as the reference client (nikships/muse-cli gateway.py).
+const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const SESSION_CACHE = new Map();
@@ -204,6 +206,8 @@ function museHeaders(cookieString, accessToken) {
     'Referer': 'https://muse.ai/',
     'Origin': 'https://muse.ai',
     'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty',
     'Accept': 'application/json',
     'Content-Type': 'application/json',
     'Cookie': cookieString
@@ -238,15 +242,18 @@ async function museFetch(path, { cookieString, accessToken, method = 'GET', body
   }
 }
 
-async function resolveSession(account, { timeoutMs } = {}) {
-  const cookieString = cookieHeader(account);
-  if (!cookieString) throw new MuseGatewayError('Account không có cookie', { code: 'MUSE_NO_COOKIES' });
+const AUTH_TRANSPORTS = new Set(['auto', 'node', 'curlcffi']);
 
-  const cacheKey = crypto.createHash('sha256').update(cookieString).digest('hex');
-  const cached = SESSION_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.session;
+function authTransportMode() {
+  const mode = env('MUSE_AUTH_TRANSPORT', 'auto').toLowerCase();
+  return AUTH_TRANSPORTS.has(mode) ? mode : 'auto';
+}
 
-  const authTimeout = timeoutMs || envInt('MUSE_GATEWAY_AUTH_TIMEOUT_MS', 15000);
+function shouldFallbackToBridge(err) {
+  return Boolean(err) && (err.status === 403 || err.code === 'MUSE_AUTH_UNREACHABLE');
+}
+
+async function authViaNode(cookieString, authTimeout) {
   const auth = await museFetch('/api/auth/check', {
     cookieString, method: 'POST', timeoutMs: authTimeout
   });
@@ -255,12 +262,13 @@ async function resolveSession(account, { timeoutMs } = {}) {
     throw new MuseGatewayError('auth/check không trả access_token (cookie hết hạn?)', { code: 'MUSE_AUTH_NO_TOKEN' });
   }
 
+  // gateway.py sends only the cookie here; the Bearer token goes to hatch/token.
   const session = await museFetch('/api/session', {
-    cookieString, accessToken, timeoutMs: authTimeout
+    cookieString, timeoutMs: authTimeout
   });
   const vmId = session.vm_id || session.vmId || session.vm_name;
   if (!vmId) {
-    throw new MuseGatewayError('api/session không trả vm_id', { code: 'MUSE_NO_VM' });
+    throw new MuseGatewayError('api/session không trả vm_id (VM đang tắt?)', { code: 'MUSE_NO_VM' });
   }
 
   const hatch = await museFetch('/api/hatch/token', {
@@ -273,8 +281,45 @@ async function resolveSession(account, { timeoutMs } = {}) {
   if (!hatch.token) {
     throw new MuseGatewayError('hatch/token không trả token', { code: 'MUSE_NO_HATCH_TOKEN' });
   }
+  return { accessToken, vmId, hatchToken: hatch.token, transport: 'node' };
+}
 
-  const resolved = { accessToken, vmId, hatchToken: hatch.token, cookieString };
+async function authWithBridge(cookieString, authTimeout) {
+  try {
+    return await authViaBridge({ cookieString, apiBase: museApiBase(), timeoutMs: authTimeout });
+  } catch (err) {
+    if (err instanceof MuseGatewayError) throw err;
+    throw new MuseGatewayError(err.message, { code: err.code || 'BRIDGE_FAILED', status: err.status || null });
+  }
+}
+
+async function resolveSession(account, { timeoutMs, log } = {}) {
+  const cookieString = cookieHeader(account);
+  if (!cookieString) throw new MuseGatewayError('Account không có cookie', { code: 'MUSE_NO_COOKIES' });
+
+  const cacheKey = crypto.createHash('sha256').update(cookieString).digest('hex');
+  const cached = SESSION_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.session;
+
+  const authTimeout = timeoutMs || envInt('MUSE_GATEWAY_AUTH_TIMEOUT_MS', 15000);
+  const mode = authTransportMode();
+  let resolved;
+
+  if (mode === 'curlcffi') {
+    resolved = await authWithBridge(cookieString, authTimeout);
+  } else if (mode === 'node') {
+    resolved = await authViaNode(cookieString, authTimeout);
+  } else {
+    try {
+      resolved = await authViaNode(cookieString, authTimeout);
+    } catch (err) {
+      if (!shouldFallbackToBridge(err)) throw err;
+      log?.(`tier1: auth qua Node bị ${err.status || err.code}; thử lại qua curl_cffi (Chrome TLS fingerprint)`);
+      resolved = await authWithBridge(cookieString, authTimeout);
+    }
+  }
+
+  resolved.cookieString = cookieString;
   SESSION_CACHE.set(cacheKey, { session: resolved, expiresAt: Date.now() + CACHE_TTL_MS });
   return resolved;
 }
@@ -419,7 +464,35 @@ class GatewayConnection {
   }
 }
 
-function connectSocket(url, timeoutMs) {
+function connectBridgeSocket(url, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const ws = new BridgeWebSocket(url, { timeoutMs });
+    let settled = false;
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      ws.close();
+      reject(err instanceof MuseGatewayError
+        ? err
+        : new MuseGatewayError(err && err.message ? err.message : 'Không mở được WebSocket qua curl_cffi', {
+          code: (err && err.code) || 'MUSE_WS_ERROR'
+        }));
+    };
+    ws.addEventListener('open', () => {
+      if (settled) return;
+      settled = true;
+      resolve(ws);
+    });
+    ws.addEventListener('error', fail);
+    ws.addEventListener('close', event => fail(new MuseGatewayError(
+      `Bridge WebSocket đóng trước khi mở${event && event.reason ? `: ${event.reason}` : ''}`,
+      { code: 'MUSE_WS_CLOSED' }
+    )));
+  });
+}
+
+function connectSocket(url, timeoutMs, transport) {
+  if (transport === 'curlcffi') return connectBridgeSocket(url, timeoutMs);
   if (typeof WebSocket === 'undefined') {
     return Promise.reject(new MuseGatewayError('Runtime không có WebSocket (cần Node 22+)', { code: 'MUSE_NO_WEBSOCKET' }));
   }
@@ -445,7 +518,7 @@ async function openGateway(session, { timeoutMs } = {}) {
   const handshakeTimeout = timeoutMs || envInt('MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS', 20000);
   const url = `${gatewayWsBase()}/v1/noise?vm_id=${encodeURIComponent(session.vmId)}` +
     `&auth_token=${encodeURIComponent(session.hatchToken)}`;
-  const ws = await connectSocket(url, handshakeTimeout);
+  const ws = await connectSocket(url, handshakeTimeout, session.transport);
   const noise = new NoiseXX({ initiator: true });
   const connection = new GatewayConnection(ws, noise);
 
@@ -548,7 +621,7 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
   if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
     throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
   }
-  const session = await resolveSession(account);
+  const session = await resolveSession(account, { log });
   const connection = await connectWithWake(session, {}, log);
   try {
     const history = await connection.request('GET', '/chat/history?limit=5', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));

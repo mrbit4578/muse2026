@@ -8,8 +8,10 @@ const assert = require('node:assert');
 const { NoiseXX } = require('../api/lib/noise-xx');
 const { chatWithMuse, flattenMessages, resetSessionCache, MuseGatewayError } = require('../api/lib/muse-gateway');
 const { tryMuseGateway } = require('../api/lib/upstreams');
+const path = require('node:path');
 const { startMockMuseGateway } = require('./mock-muse-gateway');
 
+const FAKE_BRIDGE = `${process.execPath} ${path.join(__dirname, 'fake-auth-bridge.js')}`;
 const account = {
   id: 'acc_tier1',
   cookieString: 'hatch_sess=fake-session; hatch_gw=fake-gw',
@@ -36,7 +38,8 @@ async function startGateway(options = {}) {
     MUSE_GATEWAY_WAIT_MS: '3000',
     MUSE_GATEWAY_AUTH_TIMEOUT_MS: '3000',
     MUSE_GATEWAY_HANDSHAKE_TIMEOUT_MS: '3000',
-    MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000'
+    MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000',
+    MUSE_AUTH_TRANSPORT: 'node'
   });
   resetSessionCache();
   return gateway;
@@ -162,4 +165,67 @@ test('tryMuseGateway: gateway failure becomes a tier reason, not a thrown error'
   assert.equal(result.ok, false);
   assert.equal(result.status, 401);
   assert.match(result.reason, /^Muse Gateway: .*HTTP 401/);
+});
+
+test('auth headers match the reference client; session goes without Bearer', async () => {
+  const mock = await startGateway();
+  await chatWithMuse({ account, messages: [{ role: 'user', content: 'kiểm tra header' }] });
+
+  const auth = mock.state.lastAuthHeaders;
+  assert.equal(auth['sec-fetch-mode'], 'cors');
+  assert.equal(auth['sec-fetch-dest'], 'empty');
+  assert.match(auth['user-agent'], /Macintosh/);
+  assert.match(auth['user-agent'], /Chrome\/153\./);
+  assert.equal(auth.authorization, undefined);
+  assert.equal(mock.state.lastSessionHeaders.authorization, undefined);
+});
+
+test('auto transport falls back to curl_cffi when Node auth gets 403', async () => {
+  const mock = await startGateway({ blockPlainNode: true });
+  setEnv({ MUSE_AUTH_TRANSPORT: 'auto', MUSE_AUTH_BRIDGE_CMD: FAKE_BRIDGE });
+
+  const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'qua bridge' }] });
+  assert.match(result.text, /MUSE_MOCK_ANSWER: qua bridge/);
+  assert.equal(mock.state.bridgeAuthCalls, 1);
+});
+
+test('node-only transport reports the 403 instead of falling back', async () => {
+  await startGateway({ blockPlainNode: true });
+  setEnv({ MUSE_AUTH_TRANSPORT: 'node' });
+
+  await assert.rejects(
+    () => chatWithMuse({ account, messages: [{ role: 'user', content: 'x' }] }),
+    err => err.code === 'MUSE_AUTH_FAILED' && err.status === 403
+  );
+});
+
+test('missing curl_cffi is reported with the install command', async () => {
+  await startGateway();
+  setEnv({ MUSE_AUTH_TRANSPORT: 'curlcffi', MUSE_AUTH_BRIDGE_CMD: 'definitely-not-a-real-bridge-binary' });
+
+  await assert.rejects(
+    () => chatWithMuse({ account, messages: [{ role: 'user', content: 'x' }] }),
+    err => /pip install curl_cffi/.test(err.message)
+  );
+});
+
+test('chat runs over the bridge WebSocket when transport is curlcffi', async () => {
+  const mock = await startGateway({ blockPlainNode: true });
+  setEnv({ MUSE_AUTH_TRANSPORT: 'curlcffi', MUSE_AUTH_BRIDGE_CMD: FAKE_BRIDGE });
+
+  const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'ws qua bridge' }] });
+  assert.match(result.text, /MUSE_MOCK_ANSWER: ws qua bridge/);
+  assert.equal(mock.state.bridgeAuthCalls, 1);
+});
+
+const { spawnSync } = require('node:child_process');
+const HAS_CURL_CFFI = spawnSync(process.env.MUSE_AUTH_BRIDGE_PYTHON || 'python3', ['-c', 'import curl_cffi'], { timeout: 5000 }).status === 0;
+
+test('real curl_cffi bridge: auth + WebSocket end to end (skipped without curl_cffi)', { skip: !HAS_CURL_CFFI }, async () => {
+  const mock = await startGateway({});
+  setEnv({ MUSE_AUTH_TRANSPORT: 'curlcffi', MUSE_AUTH_BRIDGE_CMD: '' });
+
+  const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'curl_cffi thật' }] });
+  assert.match(result.text, /MUSE_MOCK_ANSWER: curl_cffi thật/);
+  assert.equal(mock.state.chatStreamCalls, 1);
 });
