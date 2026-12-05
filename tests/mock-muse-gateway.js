@@ -137,17 +137,26 @@ async function startMockMuseGateway(options = {}) {
     failChatStream: false,
     failTunnel: false,
     blockPlainNode: false,
+    // Real server behaviour the client must tolerate: a chat.stream that names no
+    // node (or an unknown one) is dropped without any error frame, so the message
+    // just never gets an answer.
+    requireNodeId: false,
+    ignoreStream: false,
     bridgeAuthCalls: 0,
+    bridgeWakeCalls: 0,
     lastAuthHeaders: null,
+    lastWakeBody: null,
     authCalls: 0,
     sessionCalls: 0,
     hatchTokenCalls: 0,
     wakeCalls: 0,
     chatStreamCalls: 0,
+    ignoredStreams: 0,
     historyCalls: 0,
+    historyLimits: [],
     lastPrompt: null,
     lastChatStreamBody: null,
-    events: [{ seq: 1, event_name: 'message.user', payload: { role: 'user', display_text: 'tin nhắn cũ' } }],
+    events: [{ seq: 1, event_name: 'message.user', display_text: 'tin nhắn cũ', payload: { role: 'user', display_text: 'tin nhắn cũ' } }],
     seq: 1
   };
   Object.assign(state, options);
@@ -200,6 +209,10 @@ async function startMockMuseGateway(options = {}) {
       }
       if (req.url === '/api/hatch/vm/wake' && req.method === 'POST') {
         state.wakeCalls += 1;
+        if (fromBridge) state.bridgeWakeCalls += 1;
+        try { state.lastWakeBody = raw ? JSON.parse(raw) : null; } catch (err) { state.lastWakeBody = raw; }
+        if (state.blockPlainNode && !fromBridge) return send(403, { error: 'Forbidden' });
+        if (!authorized) return send(401, { error: 'unauthorized' });
         return send(200, { status: 'waking' });
       }
       return send(404, { error: 'unknown mock path' });
@@ -287,6 +300,7 @@ async function startMockMuseGateway(options = {}) {
       if (pathname === '/chat/history' && verb === 'GET') {
         state.historyCalls += 1;
         const limit = Number(new URLSearchParams(query || '').get('limit')) || 10;
+        state.historyLimits.push(limit);
         return reply(200, { chat_events: state.events.slice(-limit) });
       }
       if (pathname === '/chat/stream' && verb === 'POST') {
@@ -295,14 +309,32 @@ async function startMockMuseGateway(options = {}) {
         if (state.failChatStream) return reply(500, { error: 'chat stream failed' });
         const items = Array.isArray(body.items) ? body.items : [];
         state.lastPrompt = items.map(item => item.text || '').join('\n');
+        // A stream the server does not accept leaves no trace: no echo, no reset.
+        if (state.requireNodeId && !body.node_id) {
+          state.ignoredStreams += 1;
+          return;
+        }
+        if (state.ignoreStream) {
+          state.ignoredStreams += 1;
+          return;
+        }
         reply(200, { ok: true });
         if (!state.noReply) {
           setTimeout(() => {
             state.seq += 1;
+            const text = `MUSE_MOCK_ANSWER: ${state.lastPrompt}`;
             state.events.push({
               seq: state.seq,
               event_name: 'message.assistant',
-              payload: { role: 'assistant', status: 'done', display_text: `MUSE_MOCK_ANSWER: ${state.lastPrompt}` }
+              display_text: text,
+              content: [{ type: 'text', text }],
+              reply_to_message_id: '',
+              payload: {
+                role: 'assistant',
+                status: 'completed',
+                display_text: text,
+                reply_to_message_id: ''
+              }
             });
           }, 20);
         }

@@ -89,8 +89,35 @@ async function runWs() {
   });
 }
 
+async function runWake() {
+  const info = await readJsonLine();
+  const base = (info.apiBase || 'https://muse.ai').replace(/\/+$/, '');
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36',
+    'Referer': 'https://muse.ai/',
+    'Origin': 'https://muse.ai',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty',
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'Cookie': info.cookie || '',
+    'Authorization': `Bearer ${info.accessToken || ''}`,
+    'x-muse-bridge-test': '1'
+  };
+  const response = await fetch(`${base}/api/hatch/vm/wake`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ vm_id: info.vmId, retry_count: Number(info.retryCount) || 0 }),
+    signal: AbortSignal.timeout(10000)
+  });
+  emit({ ok: true, status: response.status, body: (await response.text()).slice(0, 300) });
+}
+
 if (mode === 'auth') {
   runAuth().catch(error => { emit({ ok: false, code: 'BRIDGE_FAILED', message: String(error) }); });
+} else if (mode === 'wake') {
+  runWake().catch(error => { emit({ ok: false, code: 'BRIDGE_FAILED', message: String(error) }); });
 } else if (mode === 'ws') {
   runWs().catch(error => { emit({ type: 'error', message: String(error) }); });
 } else {

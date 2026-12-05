@@ -84,6 +84,7 @@ async function authViaBridge({ cookieString, apiBase, timeoutMs }) {
     });
 
     child.stdin.write(`${JSON.stringify({ cookie: cookieString, apiBase })}\n`);
+    child.stdin.end();
   });
   try { child.stdin.end(); } catch (err) { /* already closed */ }
 
@@ -180,10 +181,60 @@ class BridgeWebSocket {
   }
 }
 
+// Wake the sleeping personal VM with the same Chrome fingerprint as the auth calls.
+// A plain Node POST here is exactly what the edge answers with 403 on the VPS.
+async function wakeViaBridge({ cookieString, apiBase, accessToken, vmId, retryCount = 0, timeoutMs = 45000 }) {
+  const child = spawnBridge('wake');
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const reply = await new Promise((resolve, reject) => {
+    let buffer = '';
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      finish(reject, new BridgeError('Bridge wake quá thời gian chờ', { code: 'BRIDGE_TIMEOUT' }));
+    }, timeoutMs || bridgeTimeoutMs());
+    child.on('error', error => finish(reject, spawnFailure(error)));
+    child.on('exit', code => finish(reject, new BridgeError(
+      `Bridge wake thoát (code ${code})${stderr ? `: ${stderr.trim().slice(0, 200)}` : ''}`,
+      { code: 'BRIDGE_FAILED' }
+    )));
+    child.stdout.on('data', chunk => {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        if (!line) continue;
+        let message;
+        try { message = JSON.parse(line); } catch (err) { continue; }
+        finish(resolve, message);
+        return;
+      }
+    });
+    child.stdin.write(`${JSON.stringify({ cookie: cookieString, apiBase, accessToken, vmId, retryCount })}\n`);
+    child.stdin.end();
+  });
+  if (!reply.ok) {
+    throw new BridgeError(reply.message || 'Bridge wake thất bại', {
+      code: reply.code || 'BRIDGE_FAILED',
+      status: reply.status ?? null
+    });
+  }
+  return { status: reply.status ?? null };
+}
+
 module.exports = {
   BridgeError,
   BridgeWebSocket,
   authViaBridge,
+  wakeViaBridge,
   bridgeCommand,
   MISSING_HINT
 };

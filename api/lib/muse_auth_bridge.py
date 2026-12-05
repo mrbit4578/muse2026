@@ -195,9 +195,39 @@ def run_ws():
         pass
 
 
+def run_wake():
+    """Ask muse.ai to wake the personal VM — same Chrome fingerprint as the auth calls."""
+    from curl_cffi import requests as rq
+
+    session = rq.Session(impersonate="chrome", trust_env=False)
+    info = read_json_line()
+    base = (info.get("apiBase") or API_BASE).rstrip("/")
+    cookie = info.get("cookie") or ""
+    vm_id = info.get("vmId") or ""
+    access_token = info.get("accessToken") or ""
+    if not cookie or not vm_id or not access_token:
+        fail("BRIDGE_BAD_INPUT", "wake cần cookie, vmId và accessToken")
+    if base.startswith("http://"):
+        from curl_cffi.const import CurlHttpVersion
+        transport = {"http_version": CurlHttpVersion.V1_1}
+    else:
+        transport = {}
+    try:
+        response = session.post(
+            f"{base}/api/hatch/vm/wake",
+            headers=hatch_headers(cookie, access_token),
+            json={"vm_id": vm_id, "retry_count": int(info.get("retryCount") or 0)},
+            timeout=20,
+            **transport,
+        )
+    except Exception as exc:
+        fail("MUSE_AUTH_UNREACHABLE", f"hatch/vm/wake không gọi được (curl_cffi): {exc}")
+    emit({"ok": True, "status": response.status_code, "body": response.text[:300]})
+
+
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("auth", "ws"):
-        fail("BRIDGE_BAD_INPUT", "Dùng: muse_auth_bridge.py auth|ws")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("auth", "ws", "wake"):
+        fail("BRIDGE_BAD_INPUT", "Dùng: muse_auth_bridge.py auth|ws|wake")
     try:
         import curl_cffi  # noqa: F401
     except Exception:
@@ -207,6 +237,8 @@ def main():
         )
     if sys.argv[1] == "auth":
         run_auth()
+    elif sys.argv[1] == "wake":
+        run_wake()
     else:
         run_ws()
 
