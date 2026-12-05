@@ -1,0 +1,28 @@
+[Unit]
+Description=Muse Router - OpenAI-compatible API + durable account pool
+Documentation=https://github.com/mrbit4578/muse2026
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=muse
+Group=muse
+WorkingDirectory=/opt/muse-router
+EnvironmentFile=/etc/muse-router.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/muse-router
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=muse-router
+
+[Install]
+WantedBy=multi-user.target

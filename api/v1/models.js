@@ -136,6 +136,31 @@ module.exports = async function handler(req, res) {
       persona: 'Principal Research Scientist',
       decoding_defaults: { temperature: 0.3, top_p: 0.4, preset: 'deterministic' },
       description: 'AI Persona nghiên cứu học thuật & kiểm chứng: T=0.3, Top-p=0.4 trích dẫn tài liệu chuẩn xác, lập luận khoa học chặt chẽ'
+    },
+    // --- Meta Model API models used by tier 2 of the router ---
+    {
+      id: 'muse-spark-1.3',
+      object: 'model',
+      created: 1735689600,
+      owned_by: 'meta.ai',
+      permission: [],
+      root: 'muse-spark-1.3',
+      parent: null,
+      context_window: 131072,
+      decoding_defaults: { temperature: 0.2, top_p: 0.9, preset: 'balanced' },
+      description: 'Muse Spark 1.3 qua Meta Model API: nhanh, rẻ, hỗ trợ tool_calls cho coding agent'
+    },
+    {
+      id: 'muse-wonder-1.0',
+      object: 'model',
+      created: 1735689600,
+      owned_by: 'meta.ai',
+      permission: [],
+      root: 'muse-wonder-1.0',
+      parent: null,
+      context_window: 131072,
+      decoding_defaults: { temperature: 0.6, top_p: 0.95, preset: 'balanced' },
+      description: 'Muse Wonder 1.0 qua Meta Model API: model suy luận nặng cho bài toán code dài'
     }
   ];
 

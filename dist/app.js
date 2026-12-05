@@ -1,7 +1,31 @@
 // API Muse 2026 - Frontend Client Application
 const MUSE_TAB_ORIGINS = ['https://muse.ai', 'https://www.muse.ai'];
+
+// Router API base injected by /config.js from NEXT_PUBLIC_ROUTER_URL (or ROUTER_URL).
+// Empty string keeps the current behaviour: calls go to the same origin.
+const ROUTER_BASE = String(window.MUSE_ROUTER_URL || '').replace(/\/+$/, '');
+
+// Absolute upstream URLs (scene images) pass through unchanged.
+function apiUrl(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  return ROUTER_BASE + path;
+}
+
+function routerOrigin() {
+  return ROUTER_BASE || window.location.origin;
+}
+
+// All same-origin API calls in the dashboard go through the configured router.
+const nativeFetch = window.fetch.bind(window);
+window.fetch = function (input, init) {
+  if (typeof input === 'string' && input.startsWith('/api/')) {
+    input = apiUrl(input);
+  }
+  return nativeFetch(input, init);
+};
+
 let currentApiKey = localStorage.getItem('muse_api_key') || '';
-let currentBaseUrl = window.location.origin + '/v1';
+let currentBaseUrl = routerOrigin() + '/v1';
 let chatHistory = [];
 let isGenerating = false;
 
@@ -908,7 +932,8 @@ async function handleChromeSessionData(data) {
 // This function is serialized with toString() and pasted into the muse.ai
 // console (or a bookmarklet), so it must stay self-contained and must not use
 // `//` comments or template literals that depend on this file's scope.
-function museConnectSnippet(gateway, autoRedirect) {
+function museConnectSnippet(gateway, autoRedirect, apiBase) {
+  apiBase = apiBase || gateway;
   var ORIGINS = ['https://muse.ai', 'https://www.muse.ai'];
   var PANEL_ID = 'muse-connect-panel';
 
@@ -993,7 +1018,7 @@ function museConnectSnippet(gateway, autoRedirect) {
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, 20000);
     try {
-      response = await fetch(gateway + '/api/auth/extract-session', {
+      response = await fetch(apiBase + '/api/auth/extract-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1003,9 +1028,9 @@ function museConnectSnippet(gateway, autoRedirect) {
     } catch (err) {
       clearTimeout(timer);
       var reason = (err && err.name === 'AbortError')
-        ? 'Gateway không phản hồi sau 20 giây.'
-        : 'Không gọi được ' + gateway + ' (Failed to fetch).';
-      fail('Không kết nối được gateway', reason, 'Kiểm tra mạng, mở ' + gateway + ' trong tab mới để chắc gateway còn sống, rồi chạy lại mã. Cách khác: dùng tab "Dán Cookie / Session" trên web app.');
+        ? 'Router không phản hồi sau 20 giây.'
+        : 'Không gọi được ' + apiBase + ' (Failed to fetch).';
+      fail('Không kết nối được router', reason, 'Kiểm tra mạng, mở ' + gateway + ' trong tab mới để chắc web app còn sống, rồi chạy lại mã. Cách khác: dùng tab "Dán Cookie / Session" trên web app.');
       return;
     }
     clearTimeout(timer);
@@ -1080,19 +1105,19 @@ function museConnectSnippet(gateway, autoRedirect) {
   })();
 }
 
-function buildMuseConnectCode(gateway, autoRedirect) {
-  return '(' + museConnectSnippet.toString() + ')(' + JSON.stringify(gateway) + ', ' + JSON.stringify(Boolean(autoRedirect)) + ');';
+function buildMuseConnectCode(gateway, autoRedirect, apiBase) {
+  return '(' + museConnectSnippet.toString() + ')(' + JSON.stringify(gateway) + ', ' + JSON.stringify(Boolean(autoRedirect)) + ', ' + JSON.stringify(apiBase || gateway) + ');';
 }
 
-function buildMuseBookmarklet(gateway) {
-  return 'javascript:' + encodeURIComponent(buildMuseConnectCode(gateway, true));
+function buildMuseBookmarklet(gateway, apiBase) {
+  return 'javascript:' + encodeURIComponent(buildMuseConnectCode(gateway, true, apiBase));
 }
 
 function openDevToolsSnippetModal() {
   const modal = document.getElementById('modalDevToolsSnippet');
   const codeArea = document.getElementById('consoleSnippetCode');
   if (modal) modal.style.display = 'flex';
-  if (codeArea) codeArea.value = buildMuseConnectCode(window.location.origin);
+  if (codeArea) codeArea.value = buildMuseConnectCode(window.location.origin, false, routerOrigin());
 }
 
 function openCookieConnect() {
@@ -1145,7 +1170,7 @@ function openAndroidConnectModal(initialTab = 'bookmarklet') {
 
   // 1. Prepare Android Bookmarklet Code (same origin-guarded snippet as desktop)
   const gateway = window.location.origin;
-  const bookmarklet = buildMuseBookmarklet(gateway);
+  const bookmarklet = buildMuseBookmarklet(gateway, routerOrigin());
 
   const codeArea = document.getElementById('androidBookmarkletCode');
   if (codeArea) codeArea.value = bookmarklet;

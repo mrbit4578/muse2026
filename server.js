@@ -3,8 +3,21 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const url = require('url');
+const { dataDir, hydrate, persistQuietly } = require('./api/lib/account-store');
 
-const PORT = process.env.PORT || 3000;
+// Standalone service default; Vercel ignores PORT and serves through its runtime.
+const PORT = Number(process.env.PORT) || 3210;
+
+// Public URL of the router for the web UI (empty = same origin).
+// Read server-side so the Vercel UI can point at a VPS router without a rebuild.
+function routerPublicUrl() {
+  return String(process.env.NEXT_PUBLIC_ROUTER_URL || process.env.ROUTER_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
+// Load the durable pool at boot so logs show what survived the last restart.
+hydrate();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=UTF-8',
@@ -113,6 +126,18 @@ async function requestHandler(req, res) {
       };
     }
 
+    // Dynamic config for the web UI: injected before app.js, never hardcoded.
+    if (pathname === '/config.js') {
+      res.setHeader('Content-Type', 'application/javascript; charset=UTF-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.end(`window.MUSE_ROUTER_URL = ${JSON.stringify(routerPublicUrl())};\n`);
+    }
+    if (pathname === '/api/config') {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.end(JSON.stringify({ routerUrl: routerPublicUrl() }));
+    }
+
     // 1. Direct API Route Matching
     if (API_ROUTES[pathname]) {
       return await API_ROUTES[pathname](req, res);
@@ -180,17 +205,28 @@ async function requestHandler(req, res) {
   }
 }
 
-// Standalone server for local development and Vercel Bridge
-// Standalone server for local development
+// Standalone server entrypoint for the VPS service (and local development).
 const server = http.createServer(requestHandler);
 
-// Only listen when running locally, not inside Vercel Serverless environment
+// Only listen when running locally / on the VPS, not inside Vercel Serverless.
 if (!process.env.VERCEL) {
   server.listen(PORT, () => {
-    console.log(`\n🚀 API Muse 2026 Server running at http://localhost:${PORT}`);
-    console.log(`🌐 Web App Dashboard: http://localhost:${PORT}`);
-    console.log(`📡 OpenAI Base URL:    http://localhost:${PORT}/v1\n`);
+    console.log(`\nAPI Muse 2026 router listening on http://0.0.0.0:${PORT}`);
+    console.log(`Web app dashboard:   http://localhost:${PORT}`);
+    console.log(`OpenAI base URL:     http://localhost:${PORT}/v1`);
+    console.log(`Data directory:      ${dataDir()}`);
+    console.log(`Public router URL:   ${routerPublicUrl() || '(same origin)'}\n`);
   });
+
+  // systemd sends SIGTERM on restart/stop: flush the pool, then close cleanly.
+  const shutdown = (signal) => {
+    console.log(`[server] ${signal} received, persisting ${dataDir()} and shutting down`);
+    persistQuietly();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 // Export callable requestHandler for Vercel @vercel/node runtime

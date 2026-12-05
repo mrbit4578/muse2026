@@ -1,5 +1,8 @@
 // Comprehensive Kaizen Verification Test Suite for API Muse 2026
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 // Mock req and res helper
 function mockReqRes(options = {}) {
@@ -110,8 +113,42 @@ async function runTests() {
     }
   });
 
-  // TEST 6: api/v1/chat/completions Fix line 189 syntax/reference error on "bạn là ai"
-  await test('api/v1/chat/completions resolves "bạn là ai" without ReferenceError (v1 is not defined)', async () => {
+  // ---- Router test fixtures: local upstream, never a hardcoded answer ----
+  process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-kaizen-data-'));
+  process.env.MODEL_API_KEY = 'test-model-api-key';
+  process.env.META_API_BASE_URL = 'http://127.0.0.1:65500/v1';
+  process.env.MUSE_UPSTREAM_MODEL = 'muse-spark-1.3';
+  delete process.env.GROQ_API_KEY;
+  const routerKey = 'sk-muse-kaizen-router-key';
+  const routerAccount = {
+    id: 'acc_kaizen_router',
+    email: 'kaizen@muse.ai',
+    apiKey: routerKey,
+    cookies: {},
+    cookieString: '',
+    quota: { used: 0, remaining: 1000000 },
+    liveVerified: false
+  };
+  global.__MUSE_ACCOUNTS.set(routerKey, routerAccount);
+  const realFetch = global.fetch;
+  function stubUpstream(factory) {
+    global.fetch = async (url, options) => factory(String(url), options);
+  }
+  function jsonUpstream(payload) {
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  }
+  function sseUpstream(text) {
+    return new Response(text, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' }
+    });
+  }
+
+  // TEST 6: no key is rejected instead of answered as a guest
+  await test('api/v1/chat/completions rejects a missing API key with 401 (no guest mode)', async () => {
     const chatHandler = require('../api/v1/chat/completions');
     const { req, res, resData } = mockReqRes({
       method: 'POST',
@@ -121,70 +158,129 @@ async function runTests() {
       }
     });
     await chatHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    const content = resData.body.choices[0].message.content;
-    assert(content.includes('Muse AI'), 'Expected Muse AI in content');
-    assert(content.includes('/v1/chat/completions'), 'Expected endpoint in content');
+    assert.strictEqual(resData.statusCode, 401);
+    assert.strictEqual(resData.body.error.code, 'MISSING_API_KEY');
+    assert.strictEqual(resData.body.choices, undefined);
   });
 
-  // TEST 7: api/v1/chat/completions Stanford CS229 Decoding Presets & Usage Tokens
-  await test('api/v1/chat/completions applies deterministic preset (T=0.1, P=0.1) & calculates BPE tokens', async () => {
+  await test('api/v1/chat/completions rejects an unknown API key with 401', async () => {
     const chatHandler = require('../api/v1/chat/completions');
     const { req, res, resData } = mockReqRes({
       method: 'POST',
+      headers: { authorization: 'Bearer sk-muse-not-a-real-account' },
       body: {
         model: 'muse-spark-1.1',
-        preset: 'deterministic',
-        messages: [{ role: 'user', content: 'Xin chào, hãy giới thiệu hệ thống.' }]
+        messages: [{ role: 'user', content: 'bạn là ai?' }]
       }
     });
     await chatHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    assert.strictEqual(resData.body.cs229_metadata.preset, 'deterministic');
-    assert.strictEqual(resData.body.cs229_metadata.temperature, 0.1);
-    assert.strictEqual(resData.body.cs229_metadata.top_p, 0.1);
-    assert(resData.body.usage.prompt_tokens > 0);
-    assert(resData.body.usage.completion_tokens > 0);
-    assert(resData.body.usage.total_tokens === resData.body.usage.prompt_tokens + resData.body.usage.completion_tokens);
+    assert.strictEqual(resData.statusCode, 401);
+    assert.strictEqual(resData.body.error.code, 'INVALID_API_KEY');
   });
 
-  // TEST 8: AI Persona muse-coder
-  await test('api/v1/chat/completions supports muse-coder with clean code and Big-O evaluation', async () => {
+  // TEST 7: preset values reach the upstream; answer and usage come from it
+  await test('api/v1/chat/completions applies deterministic preset (T=0.1, P=0.1) and relays upstream usage', async () => {
     const chatHandler = require('../api/v1/chat/completions');
-    const { req, res, resData } = mockReqRes({
-      method: 'POST',
-      body: {
-        model: 'muse-coder',
-        messages: [{ role: 'user', content: 'Viết code JavaScript kết nối API' }]
-      }
+    let sentBody = null;
+    stubUpstream((url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonUpstream({
+        id: 'upstream-1',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'UPSTREAM_ANSWER' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 }
+      });
     });
-    await chatHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    const content = resData.body.choices[0].message.content;
-    assert(content.includes('Senior Software Architect'), 'Expected Senior Software Architect');
-    assert(content.includes('```javascript'), 'Expected code block');
-    assert(resData.body.cs229_metadata.temperature, 0.1);
+    try {
+      const { req, res, resData } = mockReqRes({
+        method: 'POST',
+        headers: { authorization: `Bearer ${routerKey}` },
+        body: {
+          model: 'muse-spark-1.1',
+          preset: 'deterministic',
+          messages: [{ role: 'user', content: 'Xin chào, hãy giới thiệu hệ thống.' }]
+        }
+      });
+      await chatHandler(req, res);
+      assert.strictEqual(resData.statusCode, 200);
+      assert.strictEqual(resData.body.choices[0].message.content, 'UPSTREAM_ANSWER');
+      assert.strictEqual(resData.body.cs229_metadata.preset, 'deterministic');
+      assert.strictEqual(resData.body.cs229_metadata.temperature, 0.1);
+      assert.strictEqual(resData.body.cs229_metadata.top_p, 0.1);
+      assert.strictEqual(sentBody.temperature, 0.1);
+      assert.strictEqual(sentBody.top_p, 0.1);
+      assert.strictEqual(sentBody.model, 'muse-spark-1.1');
+      assert.strictEqual(resData.body.router.tier, 2);
+      assert.strictEqual(resData.body.usage.total_tokens, 14);
+      assert(routerAccount.quota.remaining < 1000000, 'quota must be decremented');
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
-  // TEST 9: AI Persona muse-creative
-  await test('api/v1/chat/completions supports muse-creative with high entropy T=1.1 & dramatic script', async () => {
+  // TEST 8: persona muse-coder sends the system prompt and coding temperature upstream
+  await test('api/v1/chat/completions supports muse-coder and forwards the persona to the upstream', async () => {
     const chatHandler = require('../api/v1/chat/completions');
-    const { req, res, resData } = mockReqRes({
-      method: 'POST',
-      body: {
-        model: 'muse-creative',
-        messages: [{ role: 'user', content: 'Viết ý tưởng phân cảnh phim drama mẹ chồng nàng dâu' }]
-      }
+    let sentBody = null;
+    stubUpstream((url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonUpstream({
+        id: 'upstream-2',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'CODE_FROM_UPSTREAM' }, finish_reason: 'stop' }]
+      });
     });
-    await chatHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    const content = resData.body.choices[0].message.content;
-    assert(content.includes('Master Creative Director') || content.includes('Creative Sampling Entropy'), 'Expected Creative persona');
-    assert.strictEqual(resData.body.cs229_metadata.temperature, 1.1);
+    try {
+      const { req, res, resData } = mockReqRes({
+        method: 'POST',
+        headers: { authorization: `Bearer ${routerKey}` },
+        body: {
+          model: 'muse-coder',
+          messages: [{ role: 'user', content: 'Viết code JavaScript kết nối API' }]
+        }
+      });
+      await chatHandler(req, res);
+      assert.strictEqual(resData.statusCode, 200);
+      assert.strictEqual(resData.body.choices[0].message.content, 'CODE_FROM_UPSTREAM');
+      assert.strictEqual(sentBody.messages[0].role, 'system');
+      assert(sentBody.messages[0].content.includes('Senior Software Architect'));
+      assert.strictEqual(sentBody.temperature, 0.1);
+      assert.strictEqual(resData.body.cs229_metadata.persona, 'Senior Software Architect & Code Optimizer');
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
-  // TEST 10: Attention Context Window Sliding Pruning (20+ messages)
-  await test('api/v1/chat/completions prunes conversation exceeding 20 messages to protect O(T^2) Attention', async () => {
+  // TEST 9: muse-creative uses T=1.1 but still returns the upstream text
+  await test('api/v1/chat/completions supports muse-creative at T=1.1 with an upstream answer', async () => {
+    const chatHandler = require('../api/v1/chat/completions');
+    let sentBody = null;
+    stubUpstream((url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonUpstream({
+        id: 'upstream-3',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'CREATIVE_FROM_UPSTREAM' }, finish_reason: 'stop' }]
+      });
+    });
+    try {
+      const { req, res, resData } = mockReqRes({
+        method: 'POST',
+        headers: { authorization: `Bearer ${routerKey}` },
+        body: {
+          model: 'muse-creative',
+          messages: [{ role: 'user', content: 'Viết ý tưởng phân cảnh phim drama' }]
+        }
+      });
+      await chatHandler(req, res);
+      assert.strictEqual(resData.statusCode, 200);
+      assert.strictEqual(resData.body.choices[0].message.content, 'CREATIVE_FROM_UPSTREAM');
+      assert.strictEqual(sentBody.temperature, 1.1);
+      assert.strictEqual(resData.body.cs229_metadata.temperature, 1.1);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  // TEST 10: context pruning keeps the upstream request at 20 messages
+  await test('api/v1/chat/completions prunes the upstream request to 20 messages', async () => {
     const chatHandler = require('../api/v1/chat/completions');
     const messages = [{ role: 'system', content: 'System instruction: be helpful.' }];
     for (let i = 1; i <= 25; i++) {
@@ -193,34 +289,64 @@ async function runTests() {
     }
     messages.push({ role: 'user', content: 'Final question.' });
 
-    const { req, res, resData } = mockReqRes({
-      method: 'POST',
-      body: {
-        model: 'muse-spark-1.1',
-        messages: messages
-      }
+    let sentBody = null;
+    stubUpstream((url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonUpstream({
+        id: 'upstream-4',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'PRUNED_OK' }, finish_reason: 'stop' }]
+      });
     });
-    await chatHandler(req, res);
-    assert.strictEqual(resData.statusCode, 200);
-    assert.strictEqual(resData.body.cs229_metadata.context_pruned, true);
+    try {
+      const { req, res, resData } = mockReqRes({
+        method: 'POST',
+        headers: { authorization: `Bearer ${routerKey}` },
+        body: { model: 'muse-spark-1.1', messages }
+      });
+      await chatHandler(req, res);
+      assert.strictEqual(resData.statusCode, 200);
+      assert.strictEqual(resData.body.cs229_metadata.context_pruned, true);
+      assert.strictEqual(sentBody.messages.length, 20);
+      assert.strictEqual(sentBody.messages[sentBody.messages.length - 1].content, 'Final question.');
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
-  // TEST 11: Streaming SSE Response
-  await test('api/v1/chat/completions supports SSE streaming', async () => {
+  // TEST 11: streaming pipes the upstream SSE bytes, it does not split a local string
+  await test('api/v1/chat/completions streams the upstream SSE chunks', async () => {
     const chatHandler = require('../api/v1/chat/completions');
-    const { req, res, resData } = mockReqRes({
-      method: 'POST',
-      body: {
-        model: 'muse-spark-1.1',
-        messages: [{ role: 'user', content: 'Xin chào Muse' }],
-        stream: true
-      }
-    });
-    await chatHandler(req, res);
-    assert.strictEqual(resData.headers['Content-Type'], 'text/event-stream; charset=utf-8');
-    assert(resData.chunks.length > 0, 'Expected SSE stream chunks');
-    const firstChunk = resData.chunks[0];
-    assert(firstChunk.startsWith('data: '), 'First chunk is valid SSE');
+    const upstreamSse = [
+      'data: {"id":"up-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
+      '',
+      'data: {"id":"up-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Xin chào"},"finish_reason":null}]}',
+      '',
+      'data: {"id":"up-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":" từ upstream"},"finish_reason":null}]}',
+      '',
+      'data: [DONE]',
+      '',
+      ''
+    ].join('\n');
+    stubUpstream(() => sseUpstream(upstreamSse));
+    try {
+      const { req, res, resData } = mockReqRes({
+        method: 'POST',
+        headers: { authorization: `Bearer ${routerKey}` },
+        body: {
+          model: 'muse-spark-1.1',
+          messages: [{ role: 'user', content: 'Xin chào Muse' }],
+          stream: true
+        }
+      });
+      await chatHandler(req, res);
+      assert.strictEqual(resData.headers['Content-Type'], 'text/event-stream; charset=utf-8');
+      const streamed = resData.chunks.map(chunk => chunk.toString()).join('');
+      assert(streamed.includes('Xin chào'), 'Expected upstream content in the SSE stream');
+      assert(streamed.includes('từ upstream'), 'Expected second upstream chunk');
+      assert(streamed.includes('[DONE]'), 'Expected the upstream DONE marker');
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   // TEST 12: Account Pool Sync & Listing

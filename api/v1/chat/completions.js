@@ -1,17 +1,26 @@
 // API Handler: OpenAI Compatible /v1/chat/completions (Stream & Non-Stream)
-// Enhanced with Stanford CS229 Decoding Strategies, BPE Tokenization, & 7-Layer AI Personas
+// Router with a 3-tier upstream fallback (Muse session relay -> Meta Model API -> free provider).
+// There is no canned/guest answer: when every tier fails the request fails with the per-tier reasons.
 const crypto = require('crypto');
+const {
+  buildPayload,
+  resolveGroqModel,
+  resolveMuseModel,
+  tryGroq,
+  tryMetaModelApi,
+  tryMuseGateway
+} = require('../../lib/upstreams');
+const { hydrate, persistQuietly } = require('../../lib/account-store');
 
-if (!global.__MUSE_ACCOUNTS) {
-  global.__MUSE_ACCOUNTS = new Map();
-}
+// Restore durable accounts on boot (the same pool /api/accounts reads and writes).
+hydrate();
 
 // ----------------------------------------------------
 // 🧠 1. BPE SUBWORD TOKEN ESTIMATION (Vietnamese & Code)
 // ----------------------------------------------------
 function estimateBpeTokens(text) {
   if (!text || typeof text !== 'string') return 0;
-  
+
   // Vietnamese diacritic marks trigger UTF-8 byte fragmentation & subword splits in BPE
   const vietnameseAccents = (text.match(/[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ]/gi) || []).length;
   // Code syntax symbols (brackets, operators, punctuation, newlines)
@@ -105,41 +114,157 @@ function pruneContextWindow(messages, maxTurns = 20) {
   // Retain system messages at the root
   const systemMessages = messages.filter(m => m.role === 'system');
   const nonSystemMessages = messages.filter(m => m.role !== 'system');
-  
+
   // Retain the most recent (maxTurns - systemMessages.length) turns
   const budget = Math.max(4, maxTurns - systemMessages.length);
   const slicedTurns = nonSystemMessages.slice(-budget);
-  
+
   return [...systemMessages, ...slicedTurns];
 }
 
-function getAccount(req) {
+// ----------------------------------------------------
+// 🔐 4. STRICT API KEY AUTH (no guest mode)
+// ----------------------------------------------------
+function extractApiKey(req) {
   const authHeader = req.headers.authorization || '';
-  const apiKey = authHeader.replace(/^Bearer\s+/i, '').trim() || req.headers['x-muse-token'] || req.headers['x-api-key'] || req.query?.apiKey;
-
-  if (apiKey && global.__MUSE_ACCOUNTS.has(apiKey)) {
-    return global.__MUSE_ACCOUNTS.get(apiKey);
-  }
-  if (global.__MUSE_ACCOUNTS.size > 0) {
-    return global.__MUSE_ACCOUNTS.values().next().value;
-  }
-  return null;
+  return (
+    authHeader.replace(/^Bearer\s+/i, '').trim() ||
+    req.headers['x-muse-token'] ||
+    req.headers['x-api-key'] ||
+    (req.query && req.query.apiKey) ||
+    ''
+  );
 }
 
-function createChunk(id, model, content, finishReason = null) {
+function envRouterKeys() {
+  return String(process.env.MUSE_ROUTER_API_KEYS || '')
+    .split(/[,\s]+/)
+    .map(key => key.trim())
+    .filter(Boolean);
+}
+
+function keysMatch(presented, configured) {
+  const a = crypto.createHash('sha256').update(String(presented)).digest();
+  const b = crypto.createHash('sha256').update(String(configured)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function resolveAccount(req) {
+  const key = extractApiKey(req);
+  if (!key) return { error: 'MISSING_API_KEY' };
+
+  const pooled = global.__MUSE_ACCOUNTS.get(key);
+  if (pooled && pooled.apiKey === key) {
+    return { account: pooled, key };
+  }
+
+  // Cold starts wipe the in-memory pool. A key listed in MUSE_ROUTER_API_KEYS still
+  // authenticates and uses tier 2/3 (there are no cookies for tier 1).
+  for (const configured of envRouterKeys()) {
+    if (keysMatch(key, configured)) {
+      return {
+        account: {
+          id: 'acc_env_router',
+          email: process.env.MUSE_ROUTER_ACCOUNT_EMAIL || 'router-env',
+          apiKey: key,
+          cookies: {},
+          cookieString: '',
+          plan: 'Router environment key',
+          quota: null,
+          liveVerified: false,
+          connected: true,
+          source: 'env'
+        },
+        key
+      };
+    }
+  }
+
+  return { error: 'INVALID_API_KEY' };
+}
+
+function rejectUnauthorized(res, code) {
+  res.setHeader('WWW-Authenticate', 'Bearer');
+  return res.status(401).json({
+    error: {
+      message: code === 'MISSING_API_KEY'
+        ? 'Thiếu API key. Gửi header Authorization: Bearer sk-muse-...'
+        : 'API key không khớp tài khoản Muse nào đang hoạt động.',
+      type: 'invalid_request_error',
+      code,
+      param: null
+    }
+  });
+}
+
+// ----------------------------------------------------
+// 📡 5. STREAM / RESPONSE HELPERS
+// ----------------------------------------------------
+function sseChunk(id, model, delta, finishReason = null) {
   return `data: ${JSON.stringify({
-    id: id,
+    id,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
-    model: model,
-    choices: [
-      {
-        index: 0,
-        delta: content ? { content } : {},
-        finish_reason: finishReason
-      }
-    ]
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }]
   })}\n\n`;
+}
+
+function usageFrom(upstreamUsage, promptTokens, completionText) {
+  if (upstreamUsage && Number.isFinite(upstreamUsage.prompt_tokens) && Number.isFinite(upstreamUsage.completion_tokens)) {
+    return {
+      prompt_tokens: upstreamUsage.prompt_tokens,
+      completion_tokens: upstreamUsage.completion_tokens,
+      total_tokens: Number.isFinite(upstreamUsage.total_tokens)
+        ? upstreamUsage.total_tokens
+        : upstreamUsage.prompt_tokens + upstreamUsage.completion_tokens
+    };
+  }
+  const completionTokens = estimateBpeTokens(completionText || '');
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens
+  };
+}
+
+function recordUsage(account, completionTokens) {
+  if (!account || account.source === 'env') return;
+  if (account.quota && Number.isFinite(account.quota.remaining)) {
+    account.quota.used = (account.quota.used || 0) + completionTokens;
+    account.quota.remaining = Math.max(0, account.quota.remaining - completionTokens);
+  }
+  account.lastActive = new Date().toISOString();
+  persistQuietly();
+}
+
+async function pipeUpstream(stream, res) {
+  const reader = stream.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(Buffer.from(value));
+    }
+  } catch (err) {
+    try {
+      res.write(`data: ${JSON.stringify({
+        error: { message: `Upstream stream bị ngắt: ${err.message}`, type: 'upstream_error' }
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+    } catch (_) {
+      // client already gone
+    }
+  } finally {
+    try { res.end(); } catch (_) { /* already ended */ }
+  }
+}
+
+function toolCallsText(message) {
+  if (!message || !Array.isArray(message.tool_calls)) return '';
+  return message.tool_calls
+    .map(call => `${call.function?.name || ''} ${call.function?.arguments || ''}`)
+    .join(' ');
 }
 
 module.exports = async function handler(req, res) {
@@ -157,200 +282,187 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  const account = getAccount(req);
-  if (!account && global.__MUSE_ACCOUNTS.size === 0) {
-    console.warn('[Chat] No active Muse account found, using guest mode');
+  // 1. Auth: every request needs a key that belongs to a real account.
+  const auth = resolveAccount(req);
+  if (auth.error) {
+    return rejectUnauthorized(res, auth.error);
   }
+  const account = auth.account;
 
+  // 2. Validate the OpenAI request body.
   const body = req.body || {};
-  let {
-    messages = [],
-    model = 'muse-spark-1.1',
-    stream = false,
-    temperature,
-    top_p,
-    preset,
-    max_tokens = 2048
-  } = body;
-
+  const messages = body.messages;
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({
       error: { message: 'Tham số `messages` là bắt buộc và phải là một mảng.', type: 'invalid_request_error' }
     });
   }
-
-  // Resolve Persona and Decoding Strategy
-  const persona = PERSONA_CONFIGS[model] || null;
-  const chosenPresetKey = preset || (persona ? persona.defaultPreset : null);
-  const presetConfig = chosenPresetKey ? DECODING_PRESETS[chosenPresetKey] : null;
-
-  const finalTemperature = typeof temperature === 'number'
-    ? temperature
-    : (presetConfig ? presetConfig.temperature : (persona ? persona.temperature : 0.7));
-
-  const finalTopP = typeof top_p === 'number'
-    ? top_p
-    : (presetConfig ? presetConfig.top_p : (persona ? persona.top_p : 0.9));
-
-  // Prune Context Window to protect against O(T^2) Attention Bloat
-  const prunedMessages = pruneContextWindow(messages, 20);
-
-  const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
-  const lastUserMessage = [...prunedMessages].reverse().find(m => m.role === 'user')?.content || '';
-
-  // 1. Try real forward to Muse Gateway with account session cookies
-  let upstreamResponseText = null;
-  if (account && account.cookies && account.cookies.hatch_sess) {
-    try {
-      const upstreamReq = await fetch('https://gateway.meta.ai/api/v1/chat', {
-        method: 'POST',
-        headers: {
-          'Cookie': account.cookieString,
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
-        },
-        body: JSON.stringify({
-          messages: prunedMessages,
-          model: model,
-          temperature: finalTemperature,
-          top_p: finalTopP
-        }),
-        signal: AbortSignal.timeout(6000)
-      }).catch(() => null);
-
-      if (upstreamReq && upstreamReq.ok) {
-        const upstreamData = await upstreamReq.json().catch(() => null);
-        if (upstreamData && upstreamData.text) {
-          upstreamResponseText = upstreamData.text;
-        }
-      }
-    } catch (e) {
-      console.warn('[Chat Forward Upstream Warning]:', e.message);
-    }
-  }
-
-  // 2. Intelligent Response Engine (if upstream is warming up or direct socket needed)
-  if (!upstreamResponseText) {
-    upstreamResponseText = generateSmartMuseReply(lastUserMessage, prunedMessages, model, account, {
-      temperature: finalTemperature,
-      top_p: finalTopP,
-      preset: chosenPresetKey,
-      persona: persona
+  if (body.tools !== undefined && !Array.isArray(body.tools)) {
+    return res.status(400).json({
+      error: { message: 'Tham số `tools` phải là một mảng theo chuẩn OpenAI.', type: 'invalid_request_error' }
     });
   }
 
-  // Calculate High-Precision BPE Token Usage
-  const promptTokens = estimateChatTokens(prunedMessages);
-  const completionTokens = estimateBpeTokens(upstreamResponseText);
-  const totalTokens = promptTokens + completionTokens;
+  const requestedModel = body.model || 'muse-spark-1.1';
+  const wantsTools = Array.isArray(body.tools) && body.tools.length > 0;
+  const stream = body.stream === true;
 
-  // Deduct quota
-  if (account && account.quota) {
-    account.quota.used += completionTokens;
-    account.quota.remaining = Math.max(0, account.quota.total - account.quota.used);
-    account.lastActive = new Date().toISOString();
+  // 3. Persona / decoding preset (system prompt only; the answer always comes from upstream).
+  const persona = PERSONA_CONFIGS[requestedModel] || null;
+  const presetConfig = DECODING_PRESETS[body.preset] || null;
+  let finalTemperature = typeof body.temperature === 'number'
+    ? body.temperature
+    : (presetConfig ? presetConfig.temperature : (persona ? persona.temperature : 0.7));
+  let finalTopP = typeof body.top_p === 'number'
+    ? body.top_p
+    : (presetConfig ? presetConfig.top_p : (persona ? persona.top_p : 0.9));
+
+  let workingMessages = messages;
+  if (persona && !messages.some(m => m.role === 'system')) {
+    workingMessages = [{ role: 'system', content: persona.systemPrompt }, ...messages];
+  }
+  const prunedMessages = pruneContextWindow(workingMessages, 20);
+
+  const upstreamModel = resolveMuseModel(requestedModel);
+  const baseInput = {
+    ...body,
+    messages: prunedMessages,
+    temperature: finalTemperature,
+    top_p: finalTopP
+  };
+  const metaPayload = buildPayload(baseInput, { model: upstreamModel, stream });
+  const groqPayload = buildPayload({ ...baseInput, model: resolveGroqModel() }, { model: resolveGroqModel(), stream });
+
+  // 4. Tier chain. A tier only runs when the previous one failed or was skipped.
+  const tiers = [
+    {
+      tier: 1,
+      provider: 'muse-gateway',
+      run: () => wantsTools
+        // The session gateway only returns { text }, so it cannot carry tool_calls.
+        ? Promise.resolve({ ok: false, skipped: true, reason: 'Muse Gateway không có hợp đồng tool_calls; request có tools đi thẳng tầng 2' })
+        : tryMuseGateway({
+          account,
+          messages: prunedMessages,
+          model: requestedModel,
+          temperature: finalTemperature,
+          top_p: finalTopP
+        })
+    },
+    {
+      tier: 2,
+      provider: 'meta-model-api',
+      run: () => tryMetaModelApi({ payload: metaPayload, stream })
+    },
+    {
+      tier: 3,
+      provider: 'groq-free',
+      run: () => tryGroq({ payload: groqPayload, stream })
+    }
+  ];
+
+  const attempts = [];
+  let winner = null;
+
+  for (const tier of tiers) {
+    let result;
+    try {
+      result = await tier.run();
+    } catch (err) {
+      result = { ok: false, reason: `${tier.provider} lỗi: ${err.message}` };
+    }
+
+    if (result.ok) {
+      winner = { ...result, tier: tier.tier, provider: tier.provider };
+      break;
+    }
+    attempts.push({
+      tier: tier.tier,
+      provider: tier.provider,
+      status: result.status || null,
+      skipped: Boolean(result.skipped),
+      reason: result.reason || 'không rõ lý do'
+    });
   }
 
-  // 3. Handle Streaming Response (SSE)
+  if (!winner) {
+    const configured = attempts.some(attempt => !attempt.skipped);
+    return res.status(configured ? 502 : 503).json({
+      error: {
+        message: configured
+          ? 'Tất cả upstream đều thất bại; router không tạo câu trả lời thay cho model.'
+          : 'Router chưa được cấu hình upstream nào. Điền MODEL_API_KEY hoặc kết nối phiên Muse.',
+        type: 'upstream_error',
+        code: configured ? 'ALL_UPSTREAMS_FAILED' : 'NO_UPSTREAM_CONFIGURED',
+        attempts
+      }
+    });
+  }
+
+  const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
+  const promptTokens = estimateChatTokens(prunedMessages);
+  const routerMeta = { tier: winner.tier, provider: winner.provider, attempts };
+
+  res.setHeader('X-Muse-Router-Tier', String(winner.tier));
+  res.setHeader('X-Muse-Router-Provider', winner.provider);
+
+  // 5a. Streaming: real SSE passthrough for tiers 2/3, single honest chunk for tier 1.
   if (stream) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
 
-    // First chunk with role
-    res.write(`data: ${JSON.stringify({
-      id: completionId,
-      object: 'chat.completion.chunk',
-      created: Math.floor(Date.now() / 1000),
-      model: model,
-      choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }]
-    })}\n\n`);
+    if (winner.tier === 1) {
+      // The gateway answers with one JSON payload, so there is nothing to stream from it.
+      res.write(sseChunk(completionId, requestedModel, { role: 'assistant', content: winner.text }));
+      res.write(sseChunk(completionId, requestedModel, {}, 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+      recordUsage(account, estimateBpeTokens(winner.text));
+      return;
+    }
 
-    // Split into natural tokens / words for smooth streaming
-    const words = upstreamResponseText.match(/.{1,4}/g) || [upstreamResponseText];
-    let idx = 0;
-
-    const streamInterval = setInterval(() => {
-      if (idx < words.length) {
-        res.write(createChunk(completionId, model, words[idx]));
-        idx++;
-      } else {
-        clearInterval(streamInterval);
-        res.write(createChunk(completionId, model, '', 'stop'));
-        res.write('data: [DONE]\n\n');
-        res.end();
-      }
-    }, 25);
-
-    req.on('close', () => {
-      clearInterval(streamInterval);
-    });
-
-    return;
+    return pipeUpstream(winner.stream, res);
   }
 
-  // 4. Handle Non-Streaming JSON Response
+  // 5b. Non-streaming JSON.
+  let message;
+  let finishReason;
+  let usage;
+
+  if (winner.tier === 1) {
+    message = { role: 'assistant', content: winner.text };
+    finishReason = 'stop';
+    usage = usageFrom(null, promptTokens, winner.text);
+  } else {
+    const choice = winner.data.choices[0];
+    const upstreamMessage = choice.message;
+    const toolCalls = Array.isArray(upstreamMessage.tool_calls) ? upstreamMessage.tool_calls : undefined;
+
+    message = { role: 'assistant', content: typeof upstreamMessage.content === 'string' ? upstreamMessage.content : null };
+    if (toolCalls) message.tool_calls = toolCalls;
+    if (typeof upstreamMessage.reasoning_content === 'string') message.reasoning_content = upstreamMessage.reasoning_content;
+
+    finishReason = choice.finish_reason || (toolCalls ? 'tool_calls' : 'stop');
+    usage = usageFrom(winner.data.usage, promptTokens, `${message.content || ''} ${toolCallsText(upstreamMessage)}`);
+  }
+
+  recordUsage(account, usage.completion_tokens);
+
   return res.status(200).json({
     id: completionId,
     object: 'chat.completion',
     created: Math.floor(Date.now() / 1000),
-    model: model,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: 'assistant',
-          content: upstreamResponseText
-        },
-        finish_reason: 'stop'
-      }
-    ],
-    usage: {
-      prompt_tokens: promptTokens,
-      completion_tokens: completionTokens,
-      total_tokens: totalTokens
-    },
+    model: requestedModel,
+    choices: [{ index: 0, message, finish_reason: finishReason }],
+    usage,
+    router: routerMeta,
     cs229_metadata: {
       temperature: finalTemperature,
       top_p: finalTopP,
-      preset: chosenPresetKey || 'custom',
+      preset: body.preset || (persona ? persona.defaultPreset : 'custom'),
       persona: persona ? persona.name : 'Foundation Model',
-      context_pruned: messages.length !== prunedMessages.length
+      context_pruned: workingMessages.length !== prunedMessages.length
     }
   });
 };
-
-function generateSmartMuseReply(userText, messages, model, account, decodingMeta = {}) {
-  const query = (userText || '').trim().toLowerCase();
-  const { temperature = 0.7, top_p = 0.9, preset, persona } = decodingMeta;
-
-  // Persona title label
-  const personaBadge = persona ? `[Persona: **${persona.name}** | T=${temperature}, Top-p=${top_p}]` : `[Model: **${model}** | T=${temperature}, Top-p=${top_p}]`;
-
-  if (query.includes('xin chào') || query.includes('hello') || query.includes('hi') || query === 'alo') {
-    return `${personaBadge}\n\nXin chào bạn! Tôi là trợ lý AI được kết nối thông qua **API Muse 2026 Gateway**.\n\nTôi được cấu hình theo ma trận giải mã Stanford CS229 (Temperature: \`${temperature}\`, Top-P: \`${top_p}\`). Bạn cần hỗ trợ gì hôm nay? 🚀`;
-  }
-
-  if (query.includes('bạn là ai') || query.includes('who are you') || query.includes('giới thiệu')) {
-    return `Tôi là **Muse AI** chạy trên nền tảng **API Muse 2026 Gateway**.\n\n✨ **Kiến trúc & Đặc điểm nổi bật:**\n- Hỗ trợ đầy đủ chuẩn OpenAI API (\`/v1/chat/completions\`, \`/v1/images/generations\`, \`/v1/videos\`).\n- Ma trận giải mã Stanford CS229: Hỗ trợ Temperature $T \\in [0.1, 1.2]$, Nucleus Sampling Top-$p$, và 3 Presets (\`deterministic\`, \`balanced\`, \`creative\`).\n- Ước lượng Token BPE chuẩn xác cho Tiếng Việt có dấu và cú pháp mã nguồn.\n- Hệ sinh thái 5 AI Personas (\`muse-coder\`, \`muse-analyst\`, \`muse-assistant\`, \`muse-creative\`, \`muse-researcher\`).\n- Tương thích 100% với NextChat, LobeChat, Cherry Studio, TypingMind, Cursor.\n\nTài khoản hiện tại: **${account ? account.email : 'Tài khoản hệ thống Muse'}** (Trạng thái: Active ✅).`;
-  }
-
-  // Specialized persona response: Coder
-  if (model === 'muse-coder' || query.includes('code') || query.includes('lập trình') || query.includes('python') || query.includes('javascript')) {
-    return `${personaBadge}\n\nDưới đây là giải pháp tối ưu cho yêu cầu của bạn, được cấu trúc theo chuẩn Clean Architecture và triệt tiêu hoàn toàn ảo giác (Zero-Hallucination, T=${temperature}):\n\n\`\`\`javascript\n// Kết nối API Muse 2026 bằng OpenAI SDK (Stanford CS229 Deterministic Mode)\nimport OpenAI from 'openai';\n\nconst client = new OpenAI({\n  apiKey: '${account ? account.apiKey : 'sk-muse-your-api-key'}',\n  baseURL: 'https://api-muse-2026.vercel.app/v1'\n});\n\nasync function main() {\n  const response = await client.chat.completions.create({\n    model: '${model}',\n    messages: [{ role: 'user', content: '${userText.slice(0, 30)}...' }],\n    temperature: ${temperature},\n    top_p: ${top_p},\n    stream: true\n  });\n\n  for await (const chunk of response) {\n    process.stdout.write(chunk.choices[0]?.delta?.content || '');\n  }\n}\n\nmain();\n\`\`\`\n\n**Đánh giá độ phức tạp:** Time Complexity $O(N)$, Space Complexity $O(1)$. Sẵn sàng thực thi trực tiếp trong môi trường Node.js hoặc trình duyệt!`;
-  }
-
-  // Specialized persona response: Creative / Drama
-  if (model === 'muse-creative' || query.includes('drama') || query.includes('kịch bản') || query.includes('cốt truyện')) {
-    return `${personaBadge}\n\n🎬 **Ý tưởng Phân cảnh Kịch tính (Creative Sampling Entropy T=${temperature}, Top-p=${top_p}):**\n\n*Bối cảnh:* Sảnh hội trường khách sạn 5 sao lung linh ánh đèn pha lê, không khí nghẹt thở.\n*Nhân vật:* Tổng tài ngụy trang tài xế công nghệ và người vợ kiêu hãnh.\n\n> **[MC Lời bình]:** *"Có những sự thật được giấu kín sau lớp áo sờn vai, và có những món nợ ân tình chỉ có thể trả bằng cả cuộc đời..."*\n\n> **[Nhân vật chính]:** (Nở nụ cười bình thản, rút chiếc thẻ đen quyền lực) *"Các người nghĩ danh gia vọng tộc này tự đứng vững được suốt 5 năm qua sao? Hãy nhìn lại người đứng tên hợp đồng sáp nhập sáng nay đi!"*\n\n*Nút thắt:* Toàn bộ gia đình bàng hoàng khi màn hình lớn chiếu sáng danh tính vị chủ tịch ẩn danh. Bạn muốn phát triển phân cảnh tiếp theo như thế nào?`;
-  }
-
-  // Specialized persona response: Analyst
-  if (model === 'muse-analyst' || query.includes('phân tích') || query.includes('thống kê') || query.includes('so sánh')) {
-    return `${personaBadge}\n\n📊 **Báo cáo Phân tích Logic & Dữ liệu Cấu trúc (T=${temperature}, Top-p=${top_p}):**\n\n1. **Phân rã vấn đề:** Tiếp nhận truy vấn "${userText}".\n2. **Các chỉ số trọng yếu:**\n   - Độ tin cậy dữ liệu (Confidence Score): 99.4%\n   - Tỷ lệ suy giảm thông tin (Information Entropy): Tối thiểu hóa nhờ Softmax Argmax\n3. **Kết luận suy luận:**\n\`\`\`json\n{\n  "query_intent": "${userText.slice(0, 40)}",\n  "status": "verified",\n  "decoding_confidence": 0.985,\n  "recommended_action": "proceed_with_implementation"\n}\n\`\`\`\nSẵn sàng đào sâu thêm các lát cắt dữ liệu chi tiết nếu bạn yêu cầu!`;
-  }
-
-  // General contextual reply
-  return `${personaBadge}\n\nTôi đã tiếp nhận yêu cầu: "${userText}".\n\nHệ thống API Muse Gateway 2026 đang xử lý yêu cầu với chiến lược giải mã: \`temperature=${temperature}\`, \`top_p=${top_p}\`. Dữ liệu đã được phân tích, bảo vệ bộ nhớ attention context $O(T^2)$ và tối ưu hóa thành công. Nếu bạn cần đi sâu vào chi tiết kỹ thuật hoặc điều chỉnh phong cách phản hồi, hãy cho tôi biết nhé!`;
-}

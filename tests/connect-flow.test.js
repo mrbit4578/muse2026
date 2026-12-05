@@ -3,7 +3,9 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const PORT = Number(process.env.CONNECT_TEST_PORT || 3199);
@@ -13,6 +15,8 @@ const EMAIL = 'owner@muse.ai';
 const COOKIES = 'hatch_sess=test-sess-1; hatch_gw=test-gw-1; hatch_vml=test-vml-1; hatch_native_auth_device=test-dev-1';
 
 let server;
+let gatewayMock;
+let gatewayUrl;
 
 async function waitForServer(timeoutMs = 8000) {
   const started = Date.now();
@@ -28,6 +32,26 @@ async function waitForServer(timeoutMs = 8000) {
   throw new Error(`server did not start on ${PORT}`);
 }
 
+// Local stand-in for gateway.meta.ai so this suite never depends on the internet.
+function startGatewayMock() {
+  return new Promise(resolve => {
+    gatewayMock = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        const lastUser = (body.messages || []).filter(m => m.role === 'user').pop();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ text: `UPSTREAM_OK: ${lastUser ? lastUser.content : ''}` }));
+      });
+    });
+    gatewayMock.listen(0, '127.0.0.1', () => {
+      gatewayUrl = `http://127.0.0.1:${gatewayMock.address().port}/api/v1/chat`;
+      resolve();
+    });
+  });
+}
+
 function postJson(url, body, headers = {}) {
   return fetch(url, {
     method: 'POST',
@@ -37,9 +61,10 @@ function postJson(url, body, headers = {}) {
 }
 
 before(async () => {
+  await startGatewayMock();
   server = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT) },
+    env: { ...process.env, PORT: String(PORT), MUSE_GATEWAY_URL: gatewayUrl, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'muse-connect-data-')) },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   server.stderr.on('data', () => {});
@@ -48,6 +73,7 @@ before(async () => {
 
 after(() => {
   if (server && !server.killed) server.kill('SIGTERM');
+  if (gatewayMock) gatewayMock.close();
 });
 
 test('1. empty cookie submission is rejected with a readable error', async () => {
@@ -152,7 +178,7 @@ test('9. /v1/models exposes muse-spark-1.1', async () => {
   assert.ok(ids.includes('muse-spark-1.1'), `muse-spark-1.1 missing from ${ids.join(', ')}`);
 });
 
-test('10. /v1/chat/completions answers with the issued key', async () => {
+test('10. /v1/chat/completions answers with the issued key through the session relay', async () => {
   const issued = await (await postJson(`${BASE}/api/auth/extract-session`, { cookieString: COOKIES, email: EMAIL })).json();
   const res = await postJson(`${BASE}/v1/chat/completions`, {
     model: 'muse-spark-1.1',
@@ -162,7 +188,20 @@ test('10. /v1/chat/completions answers with the issued key', async () => {
   assert.equal(res.status, 200);
   assert.equal(body.model, 'muse-spark-1.1');
   assert.ok(body.choices && body.choices.length > 0);
-  assert.ok(body.choices[0].message.content.length > 0);
+  // The text must come from the upstream, not from a canned reply inside the router.
+  assert.equal(body.choices[0].message.content, 'UPSTREAM_OK: Xin chào, bạn là ai?');
+  assert.equal(body.router.tier, 1);
+});
+
+test('10b. /v1/chat/completions rejects a missing key instead of answering as guest', async () => {
+  const res = await postJson(`${BASE}/v1/chat/completions`, {
+    model: 'muse-spark-1.1',
+    messages: [{ role: 'user', content: 'Xin chào' }]
+  });
+  const body = await res.json();
+  assert.equal(res.status, 401);
+  assert.equal(body.error.code, 'MISSING_API_KEY');
+  assert.equal(body.choices, undefined);
 });
 
 // ----------------------------------------------------------------
@@ -171,7 +210,8 @@ test('10. /v1/chat/completions answers with the issued key', async () => {
 // ----------------------------------------------------------------
 function loadSnippetFunction() {
   const source = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
-  const start = source.indexOf('function museConnectSnippet(gateway, autoRedirect) {');
+  const signature = /function museConnectSnippet\([^)]*\) \{/.exec(source);
+  const start = signature ? signature.index : -1;
   const end = source.indexOf('function buildMuseConnectCode', start);
   assert.ok(start > -1 && end > start, 'museConnectSnippet must exist in public/app.js');
   const fnSource = source.slice(start, end);
@@ -241,7 +281,7 @@ test('12. snippet reports a gateway network failure in Vietnamese, not just "Fai
   await ticks(80);
   const panel = nodes.find(n => n.id === 'muse-connect-panel');
   assert.ok(panel, 'a panel must be shown');
-  assert.match(panel.innerHTML, /Không kết nối được gateway/);
+  assert.match(panel.innerHTML, /Không kết nối được router/);
   assert.match(panel.innerHTML, /Failed to fetch/);
   assert.match(panel.innerHTML, /Dán Cookie/);
 });

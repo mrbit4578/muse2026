@@ -1,9 +1,9 @@
 // API Handler: Manage & Live-Verify Account Pool
 const crypto = require('crypto');
+const { hydrate, persistQuietly } = require('./lib/account-store');
 
-if (!global.__MUSE_ACCOUNTS) {
-  global.__MUSE_ACCOUNTS = new Map();
-}
+// Restore the pool from DATA_DIR/accounts.json so a service restart keeps accounts.
+hydrate();
 
 // ----------------------------------------------------
 // ⚡ LIVE ACCOUNT VERIFICATION ENGINE
@@ -149,6 +149,15 @@ module.exports = async function handler(req, res) {
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
+  }
+
+  // Persist the pool after any mutating response (sync, check, delete).
+  if (req.method === 'POST' || req.method === 'DELETE') {
+    const sendJson = res.json.bind(res);
+    res.json = (payload) => {
+      persistQuietly();
+      return sendJson(payload);
+    };
   }
 
   // 1. GET: List all accounts in pool with live metrics
