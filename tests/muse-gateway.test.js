@@ -6,9 +6,11 @@
 const { test, afterEach } = require('node:test');
 const assert = require('node:assert');
 const { NoiseXX } = require('../api/lib/noise-xx');
-const { chatWithMuse, flattenMessages, resetSessionCache, MuseGatewayError } = require('../api/lib/muse-gateway');
+const { chatWithMuse, flattenMessages, resetSessionCache, resetNodeIdCache, loadNodeId, assistantReplies, MuseGatewayError } = require('../api/lib/muse-gateway');
 const { tryMuseGateway } = require('../api/lib/upstreams');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const { startMockMuseGateway } = require('./mock-muse-gateway');
 
 const FAKE_BRIDGE = `${process.execPath} ${path.join(__dirname, 'fake-auth-bridge.js')}`;
@@ -228,4 +230,117 @@ test('real curl_cffi bridge: auth + WebSocket end to end (skipped without curl_c
   const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'curl_cffi thật' }] });
   assert.match(result.text, /MUSE_MOCK_ANSWER: curl_cffi thật/);
   assert.equal(mock.state.chatStreamCalls, 1);
+});
+
+// --- node_id, stream body, reply filter, wake transport, debug log ----------
+
+function tempDataDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'muse-node-'));
+}
+
+test('node_id is persisted in DATA_DIR and survives a restart', async () => {
+  const dataDir = tempDataDir();
+  const mock = await startGateway();
+  delete process.env.MUSE_NODE_ID;
+  resetNodeIdCache();
+  setEnv({ DATA_DIR: dataDir });
+
+  await chatWithMuse({ account, messages: [{ role: 'user', content: 'tin một' }] });
+  const first = mock.state.lastChatStreamBody.node_id;
+  await chatWithMuse({ account, messages: [{ role: 'user', content: 'tin hai' }] });
+  const second = mock.state.lastChatStreamBody.node_id;
+
+  assert.match(first, /^[0-9a-f]{16}$/);
+  assert.equal(second, first);
+  const file = path.join(dataDir, 'node-id.json');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).node_id, first);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+  resetNodeIdCache();
+  assert.equal(loadNodeId(), first, 'a new process must read the saved id, not invent one');
+});
+
+test('MUSE_NODE_ID overrides the saved node_id', async () => {
+  const dataDir = tempDataDir();
+  delete process.env.MUSE_NODE_ID;
+  resetNodeIdCache();
+  setEnv({ DATA_DIR: dataDir, MUSE_NODE_ID: 'fixed-node-1234' });
+  assert.equal(loadNodeId(), 'fixed-node-1234');
+  assert.equal(fs.existsSync(path.join(dataDir, 'node-id.json')), false);
+});
+
+test('chat.stream body matches the reference client; history polls with limit 1 then 10', async () => {
+  const mock = await startGateway({ requireNodeId: true });
+  const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'hình dạng body' }] });
+
+  assert.match(result.text, /MUSE_MOCK_ANSWER: hình dạng body/);
+  const body = mock.state.lastChatStreamBody;
+  assert.deepEqual(Object.keys(body).sort(), ['capabilities', 'items', 'node_id']);
+  assert.equal(body.items[0].type, 'text');
+  assert.equal(body.items[0].text, 'hình dạng body');
+  assert.deepEqual(body.capabilities, {});
+  assert.equal(mock.state.historyLimits[0], 1);
+  assert.ok(mock.state.historyLimits.slice(1).every(limit => limit === 10));
+  assert.equal(mock.state.ignoredStreams, 0, 'a body with node_id must not be dropped');
+});
+
+test('assistantReplies accepts the live event shape and rejects pushes and user messages', () => {
+  const page = {
+    chat_events: [
+      { seq: 2, event_name: 'message.user', display_text: 'câu hỏi', payload: { role: 'user' } },
+      { seq: 3, event_name: 'message.assistant', display_text: 'đang viết', payload: { role: 'assistant', status: '' } },
+      { seq: 4, event_name: 'message.assistant', display_text: 'push', payload: { role: 'assistant', status: 'completed', reply_to_message_id: 'msg-1' } },
+      { seq: 5, event_name: 'message.assistant', display_text: 'trả lời thật', payload: { role: 'assistant', status: 'completed', reply_to_message_id: '' } },
+      { seq: 6, event_name: 'message.assistant', content: [{ type: 'text', text: 'chỉ có content' }], payload: { role: 'assistant', status: 'completed' } }
+    ]
+  };
+  const replies = assistantReplies(page, 1);
+  assert.deepEqual(replies.map(event => event.seq), [5, 6]);
+  assert.deepEqual(assistantReplies({ chat_events: [{ seq: 9, event_name: 'message.assistant', display_text: 'cũ', payload: { status: 'completed' } }] }, 9), []);
+});
+
+test('VM wake goes through the curl_cffi bridge, not Node fetch', async () => {
+  const mock = await startGateway({ blockPlainNode: true });
+  // A refused port fails the WebSocket immediately, so connectWithWake takes its
+  // wake path without waiting on a socket timeout.
+  setEnv({ MUSE_AUTH_TRANSPORT: 'curlcffi', MUSE_AUTH_BRIDGE_CMD: FAKE_BRIDGE, MUSE_GATEWAY_WS_BASE: 'ws://127.0.0.1:1' });
+
+  await assert.rejects(
+    () => chatWithMuse({ account, messages: [{ role: 'user', content: 'wake' }] }),
+    err => err.code === 'MUSE_WS_ERROR' || err.code === 'MUSE_WS_TIMEOUT'
+  );
+  assert.equal(mock.state.wakeCalls, 1);
+  assert.equal(mock.state.bridgeWakeCalls, 1, 'wake must be the bridge POST, not museFetch');
+  assert.equal(mock.state.lastWakeBody.retry_count, 0);
+  assert.equal(mock.state.lastWakeBody.vm_id, 'vm-mock-0001');
+});
+
+test('MUSE_GATEWAY_DEBUG logs the steps but never cookies or tokens', async () => {
+  const mock = await startGateway();
+  setEnv({ MUSE_GATEWAY_DEBUG: '1' });
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try {
+    await chatWithMuse({ account, messages: [{ role: 'user', content: 'nhật ký' }] });
+  } finally {
+    console.log = original;
+  }
+  const text = lines.join('\n');
+  assert.match(text, /session xong: vm_id=vm-mock-0001 transport=node/);
+  assert.match(text, /chat\.stream gửi: stream=\d+ node_id=[0-9a-f]{16}/);
+  assert.match(text, /poll #1: events=\d+/);
+  for (const secret of ['fake-session', 'fake-gw', 'mock-access-token', 'mock-hatch-token']) {
+    assert.ok(!text.includes(secret), `debug log must not contain ${secret}`);
+  }
+  assert.equal(mock.state.chatStreamCalls, 1);
+});
+
+test('a chat.stream the server ignores surfaces MUSE_NO_REPLY with the stream state', async () => {
+  const mock = await startGateway({ ignoreStream: true });
+  await assert.rejects(
+    () => chatWithMuse({ account, messages: [{ role: 'user', content: 'bị bỏ qua' }], waitMs: 400 }),
+    err => err.code === 'MUSE_NO_REPLY' && /chat\.stream: không có phản hồi nào/.test(err.message)
+  );
+  assert.equal(mock.state.ignoredStreams, 1);
 });

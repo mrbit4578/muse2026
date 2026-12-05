@@ -12,8 +12,10 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('node:fs');
+const nodePath = require('node:path');
 const { NoiseXX } = require('./noise-xx');
-const { BridgeWebSocket, authViaBridge } = require('./muse-auth-bridge');
+const { BridgeWebSocket, authViaBridge, wakeViaBridge } = require('./muse-auth-bridge');
 
 const PROTOCOL_NAME = 'Noise_XX_25519_AESGCM_SHA256';
 // Same browser identity as the reference client (nikships/muse-cli gateway.py).
@@ -39,6 +41,18 @@ function env(name, fallback = '') {
 function envInt(name, fallback) {
   const value = Number.parseInt(env(name, ''), 10);
   return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+// Step log for diagnosing tier 1 on the VPS: `MUSE_GATEWAY_DEBUG=1 journalctl -u muse-router -f`.
+// Only ids, counts, seqs and status codes go out — never a cookie, access token, hatch token
+// or API key, so the log stays safe to paste into a bug report.
+function debugEnabled() {
+  const value = env('MUSE_GATEWAY_DEBUG', '').trim().toLowerCase();
+  return value === '1' || value === 'true' || value === 'yes';
+}
+
+function debugLog(message) {
+  if (debugEnabled()) console.log(`[muse-gateway] ${message}`);
 }
 
 const museApiBase = () => env('MUSE_API_BASE_URL', 'https://muse.ai').replace(/\/+$/, '');
@@ -335,6 +349,9 @@ class GatewayConnection {
     this.buffer = [];
     this.pending = [];
     this.chunks = new Map();
+    // Streams whose frames nobody awaits (chat.stream is fire-and-forget): their
+    // response/reset is recorded so a silently ignored send leaves a trace.
+    this.watched = new Map();
     this.nextStreamId = 1;
     this.closed = false;
     this.error = null;
@@ -418,6 +435,41 @@ class GatewayConnection {
     return streamId;
   }
 
+  // chat.stream is fire-and-forget: its frames come back while we poll history.
+  // Without this the server's "HTTP 400 unknown node" or a reset just vanishes.
+  watchStream(streamId, label) {
+    const watch = { label, status: null, reset: null, frames: 0, bytes: 0, ended: false };
+    this.watched.set(streamId, watch);
+    return watch;
+  }
+
+  noteOtherFrame(frame) {
+    const watch = this.watched.get(frame.streamId);
+    if (!watch) return;
+    watch.frames += 1;
+    if (frame.reset) {
+      watch.reset = `${frame.reset.code}: ${frame.reset.reason}`;
+      debugLog(`${watch.label}: server reset stream ${frame.reset.code}: ${frame.reset.reason}`);
+    } else if (frame.response) {
+      watch.status = frame.response.status;
+      watch.bytes += frame.response.body.length;
+      watch.ended = frame.response.endBody;
+      debugLog(`${watch.label}: response HTTP ${frame.response.status}, ${frame.response.body.length}B, end=${frame.response.endBody}`);
+    } else if (frame.bodyChunk) {
+      watch.bytes += frame.bodyChunk.data.length;
+      watch.ended = frame.bodyChunk.endBody;
+      debugLog(`${watch.label}: chunk ${frame.bodyChunk.data.length}B, end=${frame.bodyChunk.endBody}`);
+    }
+  }
+
+  describeWatch(streamId) {
+    const watch = this.watched.get(streamId);
+    if (!watch) return 'không theo dõi';
+    if (watch.reset) return `reset ${watch.reset}`;
+    if (watch.frames === 0) return 'không có phản hồi nào';
+    return `HTTP ${watch.status ?? '?'}, ${watch.bytes}B, ${watch.frames} frame${watch.ended ? ', đã kết thúc' : ', chưa kết thúc'}`;
+  }
+
   async request(verb, path, body, timeoutMs) {
     const streamId = this.openStream({ verb, path, body });
     const deadline = Date.now() + timeoutMs;
@@ -428,7 +480,10 @@ class GatewayConnection {
         throw new MuseGatewayError(`${verb} ${path} quá thời gian chờ`, { code: 'MUSE_GATEWAY_TIMEOUT' });
       }
       const frame = await this.readServiceFrame(Math.max(deadline - Date.now(), 1));
-      if (frame.streamId !== streamId) continue;
+      if (frame.streamId !== streamId) {
+        this.noteOtherFrame(frame);
+        continue;
+      }
       if (frame.reset) {
         throw new MuseGatewayError(`gateway reset stream ${frame.reset.code}: ${frame.reset.reason}`, {
           code: 'MUSE_GATEWAY_RESET'
@@ -552,15 +607,32 @@ async function connectWithWake(session, options, log) {
   } catch (firstError) {
     if (firstError.code === 'MUSE_WS_ERROR' || firstError.code === 'MUSE_WS_TIMEOUT') {
       log?.('tier1: gateway unreachable, asking muse.ai to wake the VM');
+      const wakeBody = { vm_id: session.vmId, retry_count: 0 };
+      const wakeTimeout = envInt('MUSE_GATEWAY_WAKE_TIMEOUT_MS', 30000);
       try {
-        await museFetch('/api/hatch/vm/wake', {
-          cookieString: session.cookieString,
-          accessToken: session.accessToken,
-          method: 'POST',
-          body: { vm_id: session.vmId },
-          timeoutMs: envInt('MUSE_GATEWAY_WAKE_TIMEOUT_MS', 30000)
-        });
+        if (session.transport === 'curlcffi') {
+          const wake = await wakeViaBridge({
+            cookieString: session.cookieString,
+            apiBase: museApiBase(),
+            accessToken: session.accessToken,
+            vmId: session.vmId,
+            retryCount: 0,
+            timeoutMs: wakeTimeout
+          });
+          debugLog(`wake qua bridge: HTTP ${wake.status ?? '?'}`);
+          log?.(`tier1: wake qua bridge → HTTP ${wake.status ?? '?'}`);
+        } else {
+          await museFetch('/api/hatch/vm/wake', {
+            cookieString: session.cookieString,
+            accessToken: session.accessToken,
+            method: 'POST',
+            body: wakeBody,
+            timeoutMs: wakeTimeout
+          });
+          debugLog('wake qua Node fetch: OK');
+        }
       } catch (wakeError) {
+        debugLog(`wake lỗi ${wakeError.code || '?'}: ${wakeError.message}`);
         log?.(`tier1: wake failed: ${wakeError.message}`);
       }
       return openGateway(session, options);
@@ -605,60 +677,125 @@ function assistantReplies(payload, baselineSeq) {
       if (event.reply_to_message_id || inner.reply_to_message_id) return false;
       if (event.event_name !== 'message.assistant') return false;
       if (!(Number(event.seq) > baselineSeq)) return false;
-      if (!inner.status) return false;
-      return inner.display_text || inner.content;
+      if (!(inner.status || event.status)) return false;
+      return inner.display_text || inner.content || event.display_text || event.content;
     })
     .sort((a, b) => Number(a.seq) - Number(b.seq));
 }
 
 const eventText = event => {
   const inner = event.payload || {};
-  return inner.display_text || inner.content || '';
+  return inner.display_text || inner.content || event.display_text || event.content || '';
 };
 const eventSeq = event => Number(event.seq) || 0;
+
+// One line per history event for the debug log: name, seq, status, whether it is a
+// reply — never the message text, which is the user's own content.
+function sampleEvents(events) {
+  if (!Array.isArray(events) || !events.length) return '';
+  const sample = events.slice(-3).map(event => {
+    const inner = (event && event.payload) || {};
+    const status = inner.status || event.status || '-';
+    const replyMark = event.reply_to_message_id || inner.reply_to_message_id ? '/reply' : '';
+    return `${event.event_name || '?'}#${event.seq ?? '?'}/${status}${replyMark}`;
+  });
+  return ` mẫu=[${sample.join(', ')}]`;
+}
+
+// The reference client keeps node_id in config.json and reuses it for every message
+// (cli.py load_config). A fresh random id per call is a device the VM has never seen,
+// so persist ours next to the account store and keep it across restarts.
+const NODE_ID_CACHE = { value: null };
+
+function nodeIdFile() {
+  const dir = env('DATA_DIR', '').trim();
+  return dir ? nodePath.join(dir, 'node-id.json') : null;
+}
+
+function loadNodeId() {
+  const fromEnv = env('MUSE_NODE_ID', '').trim();
+  if (fromEnv) return fromEnv;
+  if (NODE_ID_CACHE.value) return NODE_ID_CACHE.value;
+  const file = nodeIdFile();
+  if (file) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (saved && typeof saved.node_id === 'string' && saved.node_id.trim()) {
+        NODE_ID_CACHE.value = saved.node_id.trim();
+        debugLog(`node_id: nạp từ ${file}`);
+        return NODE_ID_CACHE.value;
+      }
+    } catch (err) { /* chưa có file — tạo mới bên dưới */ }
+  }
+  NODE_ID_CACHE.value = crypto.randomBytes(8).toString('hex');
+  debugLog(`node_id: tạo mới ${NODE_ID_CACHE.value}`);
+  if (file) {
+    try {
+      fs.mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 });
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, `${JSON.stringify({ node_id: NODE_ID_CACHE.value })}\n`, { mode: 0o600 });
+      fs.renameSync(temp, file);
+      debugLog(`node_id: đã lưu vào ${file}`);
+    } catch (err) {
+      debugLog(`node_id: không ghi được ${file} (${err.message})`);
+    }
+  }
+  return NODE_ID_CACHE.value;
+}
 
 async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } = {}) {
   if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
     throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
   }
+  const started = Date.now();
   const session = await resolveSession(account, { log });
+  debugLog(`session xong: vm_id=${session.vmId} transport=${session.transport} (${Date.now() - started}ms)`);
+
   const connection = await connectWithWake(session, {}, log);
+  debugLog(`WebSocket mở + Noise handshake xong (${Date.now() - started}ms)`);
   try {
-    const history = await connection.request('GET', '/chat/history?limit=5', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+    const history = await connection.request('GET', '/chat/history?limit=1', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
     const existing = Array.isArray(history.chat_events) ? history.chat_events : [];
     const baselineSeq = existing.reduce((max, event) => Math.max(max, Number(event.seq) || 0), 0);
+    debugLog(`history mốc: seq=${baselineSeq} events=${existing.length}${sampleEvents(existing)}`);
 
     const prompt = flattenMessages(messages);
     if (!prompt) throw new MuseGatewayError('Không có nội dung để gửi Muse', { code: 'MUSE_EMPTY_PROMPT' });
 
-    connection.openStream({
-      verb: 'POST',
-      path: '/chat/stream',
-      body: {
-        items: [{ type: 'text', text: prompt }],
-        node_id: env('MUSE_NODE_ID', crypto.randomBytes(8).toString('hex')),
-        capabilities: {}
-      }
-    });
+    const nodeId = loadNodeId();
+    const streamBody = {
+      items: [{ type: 'text', text: prompt }],
+      node_id: nodeId,
+      capabilities: {}
+    };
+    const streamId = connection.openStream({ verb: 'POST', path: '/chat/stream', body: streamBody });
+    connection.watchStream(streamId, 'chat.stream');
+    debugLog(`chat.stream gửi: stream=${streamId} node_id=${nodeId} prompt=${prompt.length} ký tự fields=${Object.keys(streamBody).join(',')}`);
 
     const totalWait = waitMs || envInt('MUSE_GATEWAY_WAIT_MS', 90000);
-    const poll = pollMs || envInt('MUSE_GATEWAY_POLL_MS', 2000);
+    const poll = pollMs || envInt('MUSE_GATEWAY_POLL_MS', 1000);
     const quiet = quietMs || envInt('MUSE_GATEWAY_QUIET_MS', 4000);
     const deadline = Date.now() + totalWait;
     let seenSeq = baselineSeq;
     let quietDeadline = null;
     const collected = [];
+    let polls = 0;
 
     while (Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, poll));
+      polls += 1;
       let page;
       try {
-        page = await connection.request('GET', '/chat/history?limit=15', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+        page = await connection.request('GET', '/chat/history?limit=10', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
       } catch (err) {
         if (err.code === 'MUSE_WS_CLOSED') throw err;
+        debugLog(`poll #${polls}: history lỗi ${err.code}: ${err.message}`);
         continue;
       }
+      const events = Array.isArray(page.chat_events) ? page.chat_events : [];
+      const newer = events.filter(event => (Number(event.seq) || 0) > seenSeq);
       const fresh = assistantReplies(page, seenSeq);
+      debugLog(`poll #${polls}: events=${events.length} mới hơn mốc=${newer.length} khớp trả lời=${fresh.length}${sampleEvents(newer)}`);
       for (const event of fresh) {
         collected.push(eventText(event));
         seenSeq = Math.max(seenSeq, eventSeq(event));
@@ -668,7 +805,12 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
     }
 
     if (!collected.length) {
-      throw new MuseGatewayError(`Muse không trả lời trong ${Math.round(totalWait / 1000)}s`, { code: 'MUSE_NO_REPLY' });
+      const streamState = connection.describeWatch(streamId);
+      debugLog(`hết ${Math.round(totalWait / 1000)}s không có trả lời; chat.stream: ${streamState}`);
+      throw new MuseGatewayError(
+        `Muse không trả lời trong ${Math.round(totalWait / 1000)}s (chat.stream: ${streamState})`,
+        { code: 'MUSE_NO_REPLY' }
+      );
     }
     return { text: collected.join('\n\n'), model: PROTOCOL_NAME, transport: 'noise-websocket' };
   } finally {
@@ -680,13 +822,20 @@ function resetSessionCache() {
   SESSION_CACHE.clear();
 }
 
+function resetNodeIdCache() {
+  NODE_ID_CACHE.value = null;
+}
+
 module.exports = {
   MuseGatewayError,
   chatWithMuse,
   resolveSession,
   flattenMessages,
   assistantReplies,
+  loadNodeId,
+  resetNodeIdCache,
   resetSessionCache,
+  debugEnabled,
   encodeServiceFrame,
   encodeServiceRequest,
   encodeApplicationRequest,
