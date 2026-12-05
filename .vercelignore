@@ -1,0 +1,16 @@
+# Files ignored by Vercel deployment
+backends/
+extension/
+plugins/
+tests/
+icons/
+license.js
+background.js
+popup.css
+popup.html
+popup.js
+manifest.json
+*.test.js
+.git/
+.env
+.env.local
