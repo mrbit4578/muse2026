@@ -105,7 +105,11 @@ async function requestHandler(req, res) {
         } catch {
           req.body = rawBody;
         }
-      } catch {}
+      } catch {
+        if (req.aborted || req.destroyed || res.writableEnded || res.destroyed) {
+          return;
+        }
+      }
     }
 
     // Helper response methods for Vercel / Express compatibility
