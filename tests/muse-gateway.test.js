@@ -6,7 +6,7 @@
 const { test, afterEach } = require('node:test');
 const assert = require('node:assert');
 const { NoiseXX } = require('../api/lib/noise-xx');
-const { chatWithMuse, flattenMessages, resetSessionCache, resetNodeIdCache, loadNodeId, assistantReplies, MuseGatewayError } = require('../api/lib/muse-gateway');
+const { chatWithMuse, flattenMessages, resetSessionCache, resetNodeIdCache, loadNodeId, assistantReplies, historyEvents, unwrapApiResponse, bodyPreview, MuseGatewayError } = require('../api/lib/muse-gateway');
 const { tryMuseGateway } = require('../api/lib/upstreams');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -284,18 +284,21 @@ test('chat.stream body matches the reference client; history polls with limit 1 
   assert.equal(mock.state.ignoredStreams, 0, 'a body with node_id must not be dropped');
 });
 
-test('assistantReplies accepts the live event shape and rejects pushes and user messages', () => {
+test('assistantReplies accepts the live event shape and rejects self-referencing pushes', () => {
   const page = {
     chat_events: [
       { seq: 2, event_name: 'message.user', display_text: 'câu hỏi', payload: { role: 'user' } },
       { seq: 3, event_name: 'message.assistant', display_text: 'đang viết', payload: { role: 'assistant', status: '' } },
-      { seq: 4, event_name: 'message.assistant', display_text: 'push', payload: { role: 'assistant', status: 'completed', reply_to_message_id: 'msg-1' } },
+      // Quoting another message is a genuine reply (cli.py is_reply), not a push.
+      { seq: 4, event_name: 'message.assistant', display_text: 'trích dẫn', payload: { role: 'assistant', status: 'completed', reply_to_message_id: 'msg-1' } },
       { seq: 5, event_name: 'message.assistant', display_text: 'trả lời thật', payload: { role: 'assistant', status: 'completed', reply_to_message_id: '' } },
-      { seq: 6, event_name: 'message.assistant', content: [{ type: 'text', text: 'chỉ có content' }], payload: { role: 'assistant', status: 'completed' } }
+      { seq: 6, event_name: 'message.assistant', content: [{ type: 'text', text: 'chỉ có content' }], payload: { role: 'assistant', status: 'completed' } },
+      // A push points at its own message id, which is what must be dropped.
+      { seq: 7, event_name: 'message.assistant', display_text: 'push', message_id: 'msg-7', payload: { role: 'assistant', status: 'completed', reply_to_message_id: 'msg-7' } }
     ]
   };
   const replies = assistantReplies(page, 1);
-  assert.deepEqual(replies.map(event => event.seq), [5, 6]);
+  assert.deepEqual(replies.map(event => event.seq), [4, 5, 6]);
   assert.deepEqual(assistantReplies({ chat_events: [{ seq: 9, event_name: 'message.assistant', display_text: 'cũ', payload: { status: 'completed' } }] }, 9), []);
 });
 
@@ -309,8 +312,9 @@ test('VM wake goes through the curl_cffi bridge, not Node fetch', async () => {
     () => chatWithMuse({ account, messages: [{ role: 'user', content: 'wake' }] }),
     err => err.code === 'MUSE_WS_ERROR' || err.code === 'MUSE_WS_TIMEOUT'
   );
-  assert.equal(mock.state.wakeCalls, 1);
-  assert.equal(mock.state.bridgeWakeCalls, 1, 'wake must be the bridge POST, not museFetch');
+  assert.equal(mock.state.wakeCalls, 2, 'wake before the stream, then again after the WS fails');
+  assert.equal(mock.state.bridgeWakeCalls, mock.state.wakeCalls, 'every wake must be the bridge POST, not museFetch');
+  assert.deepEqual(mock.state.callOrder.slice(0, 1), ['wake']);
   assert.equal(mock.state.lastWakeBody.retry_count, 0);
   assert.equal(mock.state.lastWakeBody.vm_id, 'vm-mock-0001');
 });
@@ -329,7 +333,9 @@ test('MUSE_GATEWAY_DEBUG logs the steps but never cookies or tokens', async () =
   const text = lines.join('\n');
   assert.match(text, /session xong: vm_id=vm-mock-0001 transport=node/);
   assert.match(text, /chat\.stream gửi: stream=\d+ node_id=[0-9a-f]{16}/);
-  assert.match(text, /poll #1: events=\d+/);
+  assert.match(text, /poll #1: keys=\[[^\]]*\] raw=\d+/);
+  assert.match(text, /history mốc: seq=\d+ events=\d+ keys=\[/);
+  assert.match(text, /chat\.stream: chunk 201B.*body\[:300\]=\{"event_name":"message\.user"/);
   for (const secret of ['fake-session', 'fake-gw', 'mock-access-token', 'mock-hatch-token']) {
     assert.ok(!text.includes(secret), `debug log must not contain ${secret}`);
   }
@@ -343,4 +349,65 @@ test('a chat.stream the server ignores surfaces MUSE_NO_REPLY with the stream st
     err => err.code === 'MUSE_NO_REPLY' && /chat\.stream: không có phản hồi nào/.test(err.message)
   );
   assert.equal(mock.state.ignoredStreams, 1);
+});
+
+test('history reads unwrap the {ok, result} tunnel envelope', () => {
+  const wrapped = { ok: true, result: { chat_events: [{ seq: 1, event_name: 'message.user' }] } };
+  assert.deepEqual(historyEvents(wrapped).map(event => event.seq), [1]);
+  assert.deepEqual(historyEvents({ chat_events: [{ seq: 2 }] }).map(event => event.seq), [2], 'flat replies stay readable');
+  assert.deepEqual(historyEvents(null), []);
+  assert.throws(
+    () => unwrapApiResponse({ ok: false, error: { message: 'session expired' } }),
+    err => err instanceof MuseGatewayError && err.code === 'MUSE_GATEWAY_API_ERROR' && /session expired/.test(err.message)
+  );
+});
+
+test('a wrapped history envelope is polled end to end and a flat one still works', async () => {
+  const wrapped = await startGateway({});
+  const first = await chatWithMuse({ account, messages: [{ role: 'user', content: 'envelope' }] });
+  assert.match(first.text, /MUSE_MOCK_ANSWER: envelope/);
+  assert.equal(wrapped.state.historyCalls > 1, true);
+  await wrapped.close();
+
+  const flat = await startGateway({ flatHistory: true });
+  const second = await chatWithMuse({ account, messages: [{ role: 'user', content: 'phẳng' }] });
+  assert.match(second.text, /MUSE_MOCK_ANSWER: phẳng/);
+});
+
+test('ok:false from the gateway becomes MUSE_GATEWAY_API_ERROR, not MUSE_NO_REPLY', async () => {
+  const mock = await startGateway({ historyApiError: true });
+  await assert.rejects(
+    () => chatWithMuse({ account, messages: [{ role: 'user', content: 'lỗi api' }], waitMs: 300 }),
+    err => err.code === 'MUSE_GATEWAY_API_ERROR' && /history boom/.test(err.message)
+  );
+  assert.equal(mock.state.chatStreamCalls, 0, 'the stream must not be sent when the baseline read fails');
+});
+
+test('the 201-byte stream echo is logged as a body preview with secrets scrubbed', () => {
+  const preview = bodyPreview('{"ok":true,"cookie":"fake-session","access_token":"abc123"}' + 'x'.repeat(400));
+  assert.equal(preview.length, 300);
+  assert.ok(!preview.includes('fake-session'));
+  assert.ok(!preview.includes('abc123'));
+  assert.match(preview, /<redacted>/);
+});
+
+test('curlcffi wakes the VM before chat.stream, over the bridge', async () => {
+  const mock = await startGateway({ blockPlainNode: true });
+  setEnv({ MUSE_AUTH_TRANSPORT: 'curlcffi', MUSE_AUTH_BRIDGE_CMD: FAKE_BRIDGE });
+
+  const result = await chatWithMuse({ account, messages: [{ role: 'user', content: 'thức dậy' }] });
+  assert.match(result.text, /MUSE_MOCK_ANSWER: thức dậy/);
+  assert.equal(mock.state.bridgeWakeCalls, 1);
+  assert.deepEqual(mock.state.callOrder.slice(0, 2), ['wake', 'chat.stream']);
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try {
+    setEnv({ MUSE_GATEWAY_DEBUG: '1' });
+    await chatWithMuse({ account, messages: [{ role: 'user', content: 'log wake' }] });
+  } finally {
+    console.log = original;
+  }
+  assert.match(lines.join('\n'), /wake trước stream: HTTP 200/);
+  delete process.env.MUSE_GATEWAY_DEBUG;
 });

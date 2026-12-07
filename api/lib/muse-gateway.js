@@ -55,6 +55,36 @@ function debugLog(message) {
   if (debugEnabled()) console.log(`[muse-gateway] ${message}`);
 }
 
+// Debug previews of gateway bodies. Never let a cookie or token reach the log:
+// scrub the shapes that carry one before the first 300 characters are printed.
+function bodyPreview(raw, limit = 300) {
+  if (!raw || !raw.length) return '';
+  return String(raw)
+    .replace(/((?:hatch_[a-z]+|access_token|refresh_token|token|cookie|api[_-]?key)"?\s*[:=]\s*"?)[^\s",;}]+/gi, '$1<redacted>')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer <redacted>')
+    .slice(0, limit);
+}
+
+// The gateway answers tunnel calls with {ok, result} (nikships/muse-cli
+// gateway.py call_json): ok:false is an API error and the payload lives under
+// result. Reading chat_events off the raw envelope is why every history read
+// looked empty on the VPS.
+function unwrapApiResponse(payload, label = 'gateway') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  if (payload.ok === false) {
+    const detail = payload.error && typeof payload.error === 'object'
+      ? payload.error.message || JSON.stringify(payload.error)
+      : payload.error;
+    throw new MuseGatewayError(`${label} báo lỗi: ${String(detail || 'ok=false').slice(0, 160)}`, {
+      code: 'MUSE_GATEWAY_API_ERROR'
+    });
+  }
+  if (payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result)) {
+    return payload.result;
+  }
+  return payload;
+}
+
 const museApiBase = () => env('MUSE_API_BASE_URL', 'https://muse.ai').replace(/\/+$/, '');
 const gatewayWsBase = () => env('MUSE_GATEWAY_WS_BASE', 'wss://hatch.metaaivm.com').replace(/\/+$/, '');
 
@@ -454,11 +484,13 @@ class GatewayConnection {
       watch.status = frame.response.status;
       watch.bytes += frame.response.body.length;
       watch.ended = frame.response.endBody;
-      debugLog(`${watch.label}: response HTTP ${frame.response.status}, ${frame.response.body.length}B, end=${frame.response.endBody}`);
+      debugLog(`${watch.label}: response HTTP ${frame.response.status}, ${frame.response.body.length}B, end=${frame.response.endBody}`
+        + (frame.response.body.length ? ` body[:300]=${bodyPreview(frame.response.body)}` : ''));
     } else if (frame.bodyChunk) {
       watch.bytes += frame.bodyChunk.data.length;
       watch.ended = frame.bodyChunk.endBody;
-      debugLog(`${watch.label}: chunk ${frame.bodyChunk.data.length}B, end=${frame.bodyChunk.endBody}`);
+      debugLog(`${watch.label}: chunk ${frame.bodyChunk.data.length}B, end=${frame.bodyChunk.endBody}`
+        + (frame.bodyChunk.data.length ? ` body[:300]=${bodyPreview(frame.bodyChunk.data)}` : ''));
     }
   }
 
@@ -665,18 +697,30 @@ function flattenMessages(messages) {
   return lines.join('\n\n');
 }
 
+// Mirrors cli.py reply_relation/is_reply: a proactive push points at its own
+// message id, while a genuine reply may quote a *different* message and must
+// still count. Dropping every event that has reply_to_message_id lost real
+// replies that quoted one.
+function replyRelation(event, inner) {
+  const target = event.reply_to_message_id || inner.reply_to_message_id || null;
+  const messageId = inner.message_id || event.message_id || null;
+  return { target, selfReference: Boolean(target && messageId && target === messageId) };
+}
+
+function historyEvents(payload) {
+  const page = unwrapApiResponse(payload, 'chat.history');
+  if (Array.isArray(page.chat_events)) return page.chat_events;
+  if (Array.isArray(page.items)) return page.items;
+  return [];
+}
+
 function assistantReplies(payload, baselineSeq) {
-  const events = Array.isArray(payload.chat_events)
-    ? payload.chat_events
-    : Array.isArray(payload.items)
-      ? payload.items
-      : [];
-  return events
+  return historyEvents(payload)
     .filter(event => {
       const inner = event && typeof event.payload === 'object' && event.payload ? event.payload : {};
-      if (event.reply_to_message_id || inner.reply_to_message_id) return false;
       if (event.event_name !== 'message.assistant') return false;
       if (!(Number(event.seq) > baselineSeq)) return false;
+      if (replyRelation(event, inner).selfReference) return false;
       if (!(inner.status || event.status)) return false;
       return inner.display_text || inner.content || event.display_text || event.content;
     })
@@ -743,6 +787,42 @@ function loadNodeId() {
   return NODE_ID_CACHE.value;
 }
 
+// Wake the personal VM before the first stream instead of only after a failed
+// WebSocket: on the VPS the sleep state showed up as "stream accepted (200),
+// nothing ever processed". Only the Chrome-fingerprinted bridge can do this.
+async function prewakeSession(session, log) {
+  if (session.transport !== 'curlcffi') return null;
+  const wakeTimeout = envInt('MUSE_GATEWAY_WAKE_TIMEOUT_MS', 30000);
+  try {
+    const wake = await wakeViaBridge({
+      cookieString: session.cookieString,
+      apiBase: museApiBase(),
+      accessToken: session.accessToken,
+      vmId: session.vmId,
+      retryCount: 0,
+      timeoutMs: wakeTimeout
+    });
+    const status = wake && wake.status !== undefined ? wake.status : '?';
+    const state = bodyPreview(wake && wake.body);
+    debugLog(`wake trước stream: HTTP ${status}${state ? ` body[:300]=${state}` : ''}`);
+    log?.(`tier1: wake trước stream → HTTP ${status}`);
+    return status;
+  } catch (wakeError) {
+    debugLog(`wake trước stream lỗi ${wakeError.code || '?'}: ${wakeError.message}`);
+    log?.(`tier1: wake trước stream thất bại: ${wakeError.message}`);
+    return null;
+  }
+}
+
+async function readHistory(connection, limit, timeoutMs) {
+  const payload = await connection.request('GET', `/chat/history?limit=${limit}`, undefined, timeoutMs);
+  return {
+    payload,
+    keys: Object.keys(payload && typeof payload === 'object' ? payload : {}).slice(0, 10),
+    events: historyEvents(payload)
+  };
+}
+
 async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } = {}) {
   if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
     throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
@@ -750,14 +830,15 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
   const started = Date.now();
   const session = await resolveSession(account, { log });
   debugLog(`session xong: vm_id=${session.vmId} transport=${session.transport} (${Date.now() - started}ms)`);
+  await prewakeSession(session, log);
 
   const connection = await connectWithWake(session, {}, log);
   debugLog(`WebSocket mở + Noise handshake xong (${Date.now() - started}ms)`);
   try {
-    const history = await connection.request('GET', '/chat/history?limit=1', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
-    const existing = Array.isArray(history.chat_events) ? history.chat_events : [];
+    const history = await readHistory(connection, 1, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+    const existing = history.events;
     const baselineSeq = existing.reduce((max, event) => Math.max(max, Number(event.seq) || 0), 0);
-    debugLog(`history mốc: seq=${baselineSeq} events=${existing.length}${sampleEvents(existing)}`);
+    debugLog(`history mốc: seq=${baselineSeq} events=${existing.length} keys=[${history.keys.join(',')}]${sampleEvents(existing)}`);
 
     const prompt = flattenMessages(messages);
     if (!prompt) throw new MuseGatewayError('Không có nội dung để gửi Muse', { code: 'MUSE_EMPTY_PROMPT' });
@@ -786,16 +867,16 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
       polls += 1;
       let page;
       try {
-        page = await connection.request('GET', '/chat/history?limit=10', undefined, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+        page = await readHistory(connection, 10, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
       } catch (err) {
         if (err.code === 'MUSE_WS_CLOSED') throw err;
         debugLog(`poll #${polls}: history lỗi ${err.code}: ${err.message}`);
         continue;
       }
-      const events = Array.isArray(page.chat_events) ? page.chat_events : [];
+      const events = page.events;
       const newer = events.filter(event => (Number(event.seq) || 0) > seenSeq);
-      const fresh = assistantReplies(page, seenSeq);
-      debugLog(`poll #${polls}: events=${events.length} mới hơn mốc=${newer.length} khớp trả lời=${fresh.length}${sampleEvents(newer)}`);
+      const fresh = assistantReplies(page.payload, seenSeq);
+      debugLog(`poll #${polls}: keys=[${page.keys.join(',')}] raw=${events.length} mới hơn mốc=${newer.length} khớp trả lời=${fresh.length}${sampleEvents(newer)}`);
       for (const event of fresh) {
         collected.push(eventText(event));
         seenSeq = Math.max(seenSeq, eventSeq(event));
@@ -832,6 +913,9 @@ module.exports = {
   resolveSession,
   flattenMessages,
   assistantReplies,
+  historyEvents,
+  unwrapApiResponse,
+  bodyPreview,
   loadNodeId,
   resetNodeIdCache,
   resetSessionCache,

@@ -55,13 +55,25 @@ function decodeFields(buffer) {
 }
 
 function encodeResponseFrame(streamId, status, bodyObject) {
-  const body = Buffer.from(JSON.stringify(bodyObject), 'utf8');
+  return encodeResponseFrameParts(streamId, status, Buffer.from(JSON.stringify(bodyObject), 'utf8'), true);
+}
+
+function encodeResponseFrameParts(streamId, status, body, endBody) {
   const applicationResponse = Buffer.concat([
     pbVarint(1, status),
-    pbBytes(3, body),
-    pbBool(4, true)
+    ...(body && body.length ? [pbBytes(3, body)] : []),
+    pbBool(4, endBody)
   ]);
   const serviceFrame = Buffer.concat([pbVarint(1, streamId), pbBytes(3, applicationResponse)]);
+  return pbBytes(1, serviceFrame);
+}
+
+function encodeChunkFrame(streamId, data, endBody) {
+  const applicationChunk = Buffer.concat([
+    ...(data && data.length ? [pbBytes(1, data)] : []),
+    pbBool(2, endBody)
+  ]);
+  const serviceFrame = Buffer.concat([pbVarint(1, streamId), pbBytes(4, applicationChunk)]);
   return pbBytes(1, serviceFrame);
 }
 
@@ -151,6 +163,14 @@ async function startMockMuseGateway(options = {}) {
     hatchTokenCalls: 0,
     wakeCalls: 0,
     chatStreamCalls: 0,
+    callOrder: [],
+    // Live 05/12/2026: history came back as the {ok, result} tunnel envelope and
+    // chat.stream answered 200 with a single 201-byte ndjson send echo, split as
+    // response(0B) -> chunk(201B) -> chunk(0B, end). Both are modelled here.
+    flatHistory: false,
+    historyApiError: false,
+    chunkedStream: true,
+    streamEchoBytes: 201,
     ignoredStreams: 0,
     historyCalls: 0,
     historyLimits: [],
@@ -209,6 +229,7 @@ async function startMockMuseGateway(options = {}) {
       }
       if (req.url === '/api/hatch/vm/wake' && req.method === 'POST') {
         state.wakeCalls += 1;
+        state.callOrder.push('wake');
         if (fromBridge) state.bridgeWakeCalls += 1;
         try { state.lastWakeBody = raw ? JSON.parse(raw) : null; } catch (err) { state.lastWakeBody = raw; }
         if (state.blockPlainNode && !fromBridge) return send(403, { error: 'Forbidden' });
@@ -301,10 +322,13 @@ async function startMockMuseGateway(options = {}) {
         state.historyCalls += 1;
         const limit = Number(new URLSearchParams(query || '').get('limit')) || 10;
         state.historyLimits.push(limit);
-        return reply(200, { chat_events: state.events.slice(-limit) });
+        const chatEvents = state.events.slice(-limit);
+        if (state.historyApiError) return reply(200, { ok: false, error: { message: 'history boom' } });
+        return reply(200, state.flatHistory ? { chat_events: chatEvents } : { ok: true, result: { chat_events: chatEvents } });
       }
       if (pathname === '/chat/stream' && verb === 'POST') {
         state.chatStreamCalls += 1;
+        state.callOrder.push('chat.stream');
         state.lastChatStreamBody = body;
         if (state.failChatStream) return reply(500, { error: 'chat stream failed' });
         const items = Array.isArray(body.items) ? body.items : [];
@@ -318,7 +342,26 @@ async function startMockMuseGateway(options = {}) {
           state.ignoredStreams += 1;
           return;
         }
-        reply(200, { ok: true });
+        if (state.chunkedStream) {
+          // Live shape: 200 with an empty response frame, one 201-byte ndjson
+          // send echo, then an empty end chunk. The reply itself is polled from
+          // chat.history, not read from this body.
+          const echoText = JSON.stringify({
+            event_name: 'message.user',
+            seq: 0,
+            payload: { status: 'sent', display_text: state.lastPrompt }
+          }) + '\n';
+          const size = Math.max(echoText.length, state.streamEchoBytes);
+          const echo = Buffer.alloc(size, 0x20);
+          Buffer.from(echoText, 'utf8').copy(echo);
+          state.lastStreamEchoBytes = echo.length;
+          const write = frame => socket.write(encodeWsFrame(noise.encrypt(encodeTransport(frame))));
+          write(encodeResponseFrameParts(streamId, 200, Buffer.alloc(0), false));
+          write(encodeChunkFrame(streamId, echo, false));
+          write(encodeChunkFrame(streamId, Buffer.alloc(0), true));
+        } else {
+          reply(200, { ok: true });
+        }
         if (!state.noReply) {
           setTimeout(() => {
             state.seq += 1;

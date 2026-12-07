@@ -227,7 +227,7 @@ async function wakeViaBridge({ cookieString, apiBase, accessToken, vmId, retryCo
       status: reply.status ?? null
     });
   }
-  return { status: reply.status ?? null };
+  return { status: reply.status ?? null, body: reply.body ?? null };
 }
 
 module.exports = {
