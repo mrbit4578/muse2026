@@ -173,7 +173,9 @@ test('3. accounts, cookies and quota survive a SIGTERM restart', async () => {
 
     const storeFile = path.join(dataDir, 'accounts.json');
     assert.ok(fs.existsSync(storeFile), 'accounts.json must be written on sync');
-    assert.equal(fs.statSync(storeFile).mode & 0o777, 0o600, 'accounts.json must be 0600');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(storeFile).mode & 0o777, 0o600, 'accounts.json must be 0600');
+    }
     const saved = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
     assert.equal(saved.accounts[0].email, ACCOUNT_EMAIL);
 

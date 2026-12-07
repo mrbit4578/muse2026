@@ -21,8 +21,49 @@ const PROTOCOL_NAME = 'Noise_XX_25519_AESGCM_SHA256';
 // Same browser identity as the reference client (nikships/muse-cli gateway.py).
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const NATIVE_FETCH = globalThis.fetch;
 
 const SESSION_CACHE = new Map();
+
+const FAILED_EVENT_STATUSES = new Set([
+  'failed',
+  'error',
+  'errored',
+  'cancelled',
+  'canceled',
+  'aborted',
+  'rejected'
+]);
+
+const PENDING_EVENT_STATUSES = new Set([
+  '',
+  'in_progress',
+  'streaming',
+  'generating',
+  'pending',
+  'queued',
+  'running',
+  'thinking',
+  'writing'
+]);
+
+const MUSE_CANNED_ERROR_RE = /^Sorry,\s+I ran into a problem while responding\.\s*Please try again\.?$/i;
+
+const REAUTH_RETRYABLE_CODES = new Set([
+  'MUSE_WS_ERROR',
+  'MUSE_WS_CLOSED',
+  'MUSE_WS_TIMEOUT',
+  'MUSE_NOISE_HANDSHAKE',
+  'MUSE_AUTH_FAILED'
+]);
+
+const CACHE_EVICT_CODES = new Set([
+  ...REAUTH_RETRYABLE_CODES,
+  'MUSE_NO_REPLY',
+  'MUSE_UPSTREAM_REPLY_ERROR',
+  'MUSE_STREAM_REJECTED',
+  'MUSE_GATEWAY_RESET'
+]);
 
 class MuseGatewayError extends Error {
   constructor(message, { code = 'MUSE_GATEWAY_ERROR', status = null } = {}) {
@@ -261,16 +302,34 @@ function museHeaders(cookieString, accessToken) {
 }
 
 async function museFetch(path, { cookieString, accessToken, method = 'GET', body, timeoutMs }) {
+  const headers = museHeaders(cookieString, accessToken);
+  if (globalThis.fetch === NATIVE_FETCH) {
+    headers.Connection = 'close';
+  }
+  const serializedBody = method === 'GET' ? undefined : (body === undefined ? '' : JSON.stringify(body));
+
   let response;
-  try {
-    response = await fetch(`${museApiBase()}${path}`, {
-      method,
-      headers: museHeaders(cookieString, accessToken),
-      body: method === 'GET' ? undefined : (body === undefined ? '' : JSON.stringify(body)),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-  } catch (err) {
-    throw new MuseGatewayError(`${path} không gọi được: ${err.message}`, { code: 'MUSE_AUTH_UNREACHABLE' });
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await fetch(`${museApiBase()}${path}`, {
+        method,
+        headers,
+        body: serializedBody,
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      const isTimeout = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      if (isTimeout || attempt >= 1) {
+        throw new MuseGatewayError(`${path} không gọi được: ${err.message}`, { code: 'MUSE_AUTH_UNREACHABLE' });
+      }
+    }
+  }
+  if (lastErr || !response) {
+    throw new MuseGatewayError(`${path} không gọi được: ${lastErr ? lastErr.message : 'unknown'}`, { code: 'MUSE_AUTH_UNREACHABLE' });
   }
   const text = await response.text();
   if (!response.ok) {
@@ -337,13 +396,33 @@ async function authWithBridge(cookieString, authTimeout) {
   }
 }
 
-async function resolveSession(account, { timeoutMs, log } = {}) {
+function sessionCacheKey(cookieString) {
+  return crypto.createHash('sha256').update(cookieString).digest('hex');
+}
+
+function invalidateSessionCache(accountOrKey) {
+  if (!accountOrKey) return;
+  if (typeof accountOrKey === 'string') {
+    SESSION_CACHE.delete(accountOrKey);
+    return;
+  }
+  const cs = cookieHeader(accountOrKey);
+  if (cs) SESSION_CACHE.delete(sessionCacheKey(cs));
+}
+
+async function resolveSession(account, { timeoutMs, log, forceRefresh = false } = {}) {
   const cookieString = cookieHeader(account);
   if (!cookieString) throw new MuseGatewayError('Account không có cookie', { code: 'MUSE_NO_COOKIES' });
 
-  const cacheKey = crypto.createHash('sha256').update(cookieString).digest('hex');
-  const cached = SESSION_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.session;
+  const cacheKey = sessionCacheKey(cookieString);
+  if (forceRefresh) {
+    SESSION_CACHE.delete(cacheKey);
+  } else {
+    const cached = SESSION_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.session, cacheKey, fromCache: true };
+    }
+  }
 
   const authTimeout = timeoutMs || envInt('MUSE_GATEWAY_AUTH_TIMEOUT_MS', 15000);
   const mode = authTransportMode();
@@ -365,7 +444,7 @@ async function resolveSession(account, { timeoutMs, log } = {}) {
 
   resolved.cookieString = cookieString;
   SESSION_CACHE.set(cacheKey, { session: resolved, expiresAt: Date.now() + CACHE_TTL_MS });
-  return resolved;
+  return { ...resolved, cacheKey, fromCache: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +581,23 @@ class GatewayConnection {
     return `HTTP ${watch.status ?? '?'}, ${watch.bytes}B, ${watch.frames} frame${watch.ended ? ', đã kết thúc' : ', chưa kết thúc'}`;
   }
 
+  streamFailure(streamId) {
+    const watch = this.watched.get(streamId);
+    if (!watch) return null;
+    if (watch.reset) {
+      return new MuseGatewayError(`chat.stream bị reset (${watch.reset})`, {
+        code: 'MUSE_GATEWAY_RESET'
+      });
+    }
+    if (watch.status !== null && (watch.status < 200 || watch.status >= 300)) {
+      return new MuseGatewayError(`chat.stream trả HTTP ${watch.status}`, {
+        code: 'MUSE_STREAM_REJECTED',
+        status: watch.status
+      });
+    }
+    return null;
+  }
+
   async request(verb, path, body, timeoutMs) {
     const streamId = this.openStream({ verb, path, body });
     const deadline = Date.now() + timeoutMs;
@@ -586,17 +682,32 @@ function connectSocket(url, timeoutMs, transport) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
+    let settled = false;
+    const failOnce = err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch (_) { /* ignore */ }
+      reject(err);
+    };
     const timer = setTimeout(() => {
-      reject(new MuseGatewayError('Kết nối WebSocket quá thời gian chờ', { code: 'MUSE_WS_TIMEOUT' }));
-      try { ws.close(); } catch (err) { /* ignore */ }
+      failOnce(new MuseGatewayError('Kết nối WebSocket quá thời gian chờ', { code: 'MUSE_WS_TIMEOUT' }));
     }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
     ws.addEventListener('open', () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve(ws);
     }, { once: true });
     ws.addEventListener('error', () => {
-      clearTimeout(timer);
-      reject(new MuseGatewayError('Không mở được WebSocket tới gateway', { code: 'MUSE_WS_ERROR' }));
+      failOnce(new MuseGatewayError('Không mở được WebSocket tới gateway', { code: 'MUSE_WS_ERROR' }));
+    }, { once: true });
+    ws.addEventListener('close', event => {
+      failOnce(new MuseGatewayError(
+        `WebSocket đóng trước khi mở${event && event.reason ? `: ${event.reason}` : ''}`,
+        { code: 'MUSE_WS_CLOSED' }
+      ));
     }, { once: true });
   });
 }
@@ -714,6 +825,54 @@ function historyEvents(payload) {
   return [];
 }
 
+function extractEventTextValue(event) {
+  const inner = (event && typeof event.payload === 'object' && event.payload) || {};
+  const raw = inner.display_text || inner.content || event.display_text || event.content || '';
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    return raw.map(part => (typeof part === 'string' ? part : part?.text || '')).join('');
+  }
+  return String(raw || '');
+}
+
+function isMuseErrorReplyText(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  return MUSE_CANNED_ERROR_RE.test(trimmed);
+}
+
+function findAssistantFailure(payload, baselineSeq) {
+  for (const event of historyEvents(payload)) {
+    const inner = event && typeof event.payload === 'object' && event.payload ? event.payload : {};
+    if (event.event_name !== 'message.assistant') continue;
+    if (!(Number(event.seq) > baselineSeq)) continue;
+    if (replyRelation(event, inner).selfReference) continue;
+
+    const statusRaw = String(inner.status || event.status || '').trim();
+    const statusLower = statusRaw.toLowerCase();
+    const errField = inner.error || event.error || null;
+    const text = extractEventTextValue(event);
+
+    if (FAILED_EVENT_STATUSES.has(statusLower) || errField) {
+      const detail = (errField && typeof errField === 'object')
+        ? (errField.message || JSON.stringify(errField))
+        : (errField || text || statusRaw || 'failed');
+      return new MuseGatewayError(
+        `Muse trả trạng thái lỗi (${statusRaw || 'error'}): ${String(detail).slice(0, 160)}`,
+        { code: 'MUSE_UPSTREAM_REPLY_ERROR' }
+      );
+    }
+
+    if (!PENDING_EVENT_STATUSES.has(statusLower) && isMuseErrorReplyText(text)) {
+      return new MuseGatewayError(
+        `Muse trả thông báo lỗi hệ thống: ${text.trim().slice(0, 160)}`,
+        { code: 'MUSE_UPSTREAM_REPLY_ERROR' }
+      );
+    }
+  }
+  return null;
+}
+
 function assistantReplies(payload, baselineSeq) {
   return historyEvents(payload)
     .filter(event => {
@@ -721,16 +880,17 @@ function assistantReplies(payload, baselineSeq) {
       if (event.event_name !== 'message.assistant') return false;
       if (!(Number(event.seq) > baselineSeq)) return false;
       if (replyRelation(event, inner).selfReference) return false;
-      if (!(inner.status || event.status)) return false;
+      const statusLower = String(inner.status || event.status || '').trim().toLowerCase();
+      if (PENDING_EVENT_STATUSES.has(statusLower) || FAILED_EVENT_STATUSES.has(statusLower)) return false;
+      if (inner.error || event.error) return false;
+      const text = extractEventTextValue(event);
+      if (isMuseErrorReplyText(text)) return false;
       return inner.display_text || inner.content || event.display_text || event.content;
     })
     .sort((a, b) => Number(a.seq) - Number(b.seq));
 }
 
-const eventText = event => {
-  const inner = event.payload || {};
-  return inner.display_text || inner.content || event.display_text || event.content || '';
-};
+const eventText = event => extractEventTextValue(event);
 const eventSeq = event => Number(event.seq) || 0;
 
 // One line per history event for the debug log: name, seq, status, whether it is a
@@ -823,19 +983,31 @@ async function readHistory(connection, limit, timeoutMs) {
   };
 }
 
-async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } = {}) {
-  if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
-    throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
-  }
-  const started = Date.now();
-  const session = await resolveSession(account, { log });
-  debugLog(`session xong: vm_id=${session.vmId} transport=${session.transport} (${Date.now() - started}ms)`);
+function waitDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      return reject(new MuseGatewayError('Client đã đóng kết nối', { code: 'CLIENT_DISCONNECTED' }));
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new MuseGatewayError('Client đã đóng kết nối', { code: 'CLIENT_DISCONNECTED' }));
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function runChatSession(session, { messages, waitMs, pollMs, quietMs, log, started, signal }) {
   await prewakeSession(session, log);
 
   const connection = await connectWithWake(session, {}, log);
   debugLog(`WebSocket mở + Noise handshake xong (${Date.now() - started}ms)`);
   try {
-    const history = await readHistory(connection, 1, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+    const history = await readHistory(connection, 1, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 15000));
     const existing = history.events;
     const baselineSeq = existing.reduce((max, event) => Math.max(max, Number(event.seq) || 0), 0);
     debugLog(`history mốc: seq=${baselineSeq} events=${existing.length} keys=[${history.keys.join(',')}]${sampleEvents(existing)}`);
@@ -853,7 +1025,9 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
     connection.watchStream(streamId, 'chat.stream');
     debugLog(`chat.stream gửi: stream=${streamId} node_id=${nodeId} prompt=${prompt.length} ký tự fields=${Object.keys(streamBody).join(',')}`);
 
-    const totalWait = waitMs || envInt('MUSE_GATEWAY_WAIT_MS', 90000);
+    // Default 25s (instead of 90s) so a silent/sleeping VM fails over to Tier 2
+    // well inside client/reverse-proxy timeouts (20-60s).
+    const totalWait = waitMs || envInt('MUSE_GATEWAY_WAIT_MS', 25000);
     const poll = pollMs || envInt('MUSE_GATEWAY_POLL_MS', 1000);
     const quiet = quietMs || envInt('MUSE_GATEWAY_QUIET_MS', 4000);
     const deadline = Date.now() + totalWait;
@@ -863,16 +1037,31 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
     let polls = 0;
 
     while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, poll));
+      await waitDelay(poll, signal);
       polls += 1;
       let page;
       try {
-        page = await readHistory(connection, 10, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 20000));
+        page = await readHistory(connection, 10, envInt('MUSE_GATEWAY_REQUEST_TIMEOUT_MS', 15000));
       } catch (err) {
-        if (err.code === 'MUSE_WS_CLOSED') throw err;
+        if (err.code === 'MUSE_WS_CLOSED' || err.code === 'CLIENT_DISCONNECTED') throw err;
+        const streamErrOnCatch = connection.streamFailure(streamId);
+        if (streamErrOnCatch) throw streamErrOnCatch;
         debugLog(`poll #${polls}: history lỗi ${err.code}: ${err.message}`);
         continue;
       }
+
+      const streamErr = connection.streamFailure(streamId);
+      if (streamErr) {
+        debugLog(`poll #${polls}: ${streamErr.message}`);
+        throw streamErr;
+      }
+
+      const assistantFailure = findAssistantFailure(page.payload, seenSeq);
+      if (assistantFailure) {
+        debugLog(`poll #${polls}: phát hiện phản hồi lỗi từ Muse -> ${assistantFailure.message}`);
+        throw assistantFailure;
+      }
+
       const events = page.events;
       const newer = events.filter(event => (Number(event.seq) || 0) > seenSeq);
       const fresh = assistantReplies(page.payload, seenSeq);
@@ -886,6 +1075,8 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
     }
 
     if (!collected.length) {
+      const streamErr = connection.streamFailure(streamId);
+      if (streamErr) throw streamErr;
       const streamState = connection.describeWatch(streamId);
       debugLog(`hết ${Math.round(totalWait / 1000)}s không có trả lời; chat.stream: ${streamState}`);
       throw new MuseGatewayError(
@@ -896,6 +1087,35 @@ async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log } 
     return { text: collected.join('\n\n'), model: PROTOCOL_NAME, transport: 'noise-websocket' };
   } finally {
     connection.close();
+  }
+}
+
+async function chatWithMuse({ account, messages, waitMs, pollMs, quietMs, log, signal } = {}) {
+  if (env('MUSE_GATEWAY_ENABLED', 'true').toLowerCase() === 'false') {
+    throw new MuseGatewayError('Tier 1 đang tắt (MUSE_GATEWAY_ENABLED=false)', { code: 'MUSE_DISABLED' });
+  }
+  const started = Date.now();
+  let session = await resolveSession(account, { log });
+  debugLog(`session xong: vm_id=${session.vmId} transport=${session.transport} cached=${Boolean(session.fromCache)} (${Date.now() - started}ms)`);
+
+  try {
+    return await runChatSession(session, { messages, waitMs, pollMs, quietMs, log, started, signal });
+  } catch (err) {
+    const code = err && err.code;
+    const status = err && err.status;
+    if (CACHE_EVICT_CODES.has(code) || status === 401 || status === 403) {
+      invalidateSessionCache(session.cacheKey || account);
+    }
+    const shouldReauthOnce = Boolean(session.fromCache) &&
+      !(signal && signal.aborted) &&
+      (REAUTH_RETRYABLE_CODES.has(code) || status === 401 || status === 403);
+    if (!shouldReauthOnce) {
+      throw err;
+    }
+    debugLog(`cached session thất bại (${code || status}); xóa cache và xin lại hatch token một lần`);
+    log?.(`tier1: cached session thất bại (${code || status}); xin lại hatch token`);
+    session = await resolveSession(account, { log, forceRefresh: true });
+    return runChatSession(session, { messages, waitMs, pollMs, quietMs, log, started, signal });
   }
 }
 

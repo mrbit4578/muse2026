@@ -105,7 +105,7 @@ const DECODING_PRESETS = {
 };
 
 // ----------------------------------------------------
-// ⚡ 3. ATTENTION CONTEXT PRUNING (O(T^2) Protection)
+// ⚡ 3. ATTENTION CONTEXT PRUNING (O(T^2) Protection, Tool-Call Safe)
 // ----------------------------------------------------
 function pruneContextWindow(messages, maxTurns = 20) {
   if (!Array.isArray(messages) || messages.length <= maxTurns) {
@@ -117,8 +117,37 @@ function pruneContextWindow(messages, maxTurns = 20) {
 
   // Retain the most recent (maxTurns - systemMessages.length) turns
   const budget = Math.max(4, maxTurns - systemMessages.length);
-  const slicedTurns = nonSystemMessages.slice(-budget);
+  let cutIndex = Math.max(0, nonSystemMessages.length - budget);
 
+  // Never start the slice on orphaned `role: "tool"` messages whose parent
+  // `assistant` (tool_calls) message was pruned away (causes HTTP 400 upstream).
+  while (cutIndex < nonSystemMessages.length && nonSystemMessages[cutIndex] && nonSystemMessages[cutIndex].role === 'tool') {
+    cutIndex += 1;
+  }
+
+  // OpenAI / Meta Model API require the first non-system turn to be `user`.
+  // In long single-prompt agent loops (1 user + many assistant/tool pairs),
+  // preserve the nearest preceding `user` anchor turn while staying within budget.
+  let anchorUser = null;
+  if (cutIndex < nonSystemMessages.length && nonSystemMessages[cutIndex] && nonSystemMessages[cutIndex].role !== 'user') {
+    for (let i = cutIndex - 1; i >= 0; i -= 1) {
+      if (nonSystemMessages[i] && nonSystemMessages[i].role === 'user') {
+        anchorUser = nonSystemMessages[i];
+        break;
+      }
+    }
+    if (anchorUser && (nonSystemMessages.length - cutIndex) >= budget) {
+      cutIndex += 1;
+      while (cutIndex < nonSystemMessages.length && nonSystemMessages[cutIndex] && nonSystemMessages[cutIndex].role === 'tool') {
+        cutIndex += 1;
+      }
+    }
+  }
+
+  const slicedTurns = nonSystemMessages.slice(cutIndex);
+  if (anchorUser) {
+    return [...systemMessages, anchorUser, ...slicedTurns];
+  }
   return [...systemMessages, ...slicedTurns];
 }
 
@@ -238,25 +267,132 @@ function recordUsage(account, completionTokens) {
   persistQuietly();
 }
 
-async function pipeUpstream(stream, res) {
+function streamIdleTimeoutMs() {
+  const raw = Number(process.env.MUSE_STREAM_IDLE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 60000;
+}
+
+function redactSecrets(input) {
+  let text = String(input || '');
+  for (const envName of ['MODEL_API_KEY', 'GROQ_API_KEY', 'MUSE_ROUTER_API_KEYS']) {
+    const val = process.env[envName];
+    if (!val) continue;
+    for (const part of String(val).split(/[,\s]+/).map(s => s.trim()).filter(s => s.length >= 6)) {
+      text = text.split(part).join('<redacted>');
+    }
+  }
+  return text
+    .replace(/sk-muse-[A-Za-z0-9_-]+/gi, 'sk-muse-<redacted>')
+    .replace(/\b(?:LLM|gsk)_[A-Za-z0-9_-]+/g, '<redacted>')
+    .replace(/Bearer\s+[^\s",;}]+/gi, 'Bearer <redacted>')
+    .replace(/((?:hatch_[a-z_]+|access_token|refresh_token|token|cookie|api[_-]?key)"?\s*[:=]\s*"?)[^\s",;}]+/gi, '$1<redacted>');
+}
+
+function formatAttemptsForLog(attempts) {
+  if (!Array.isArray(attempts) || !attempts.length) return 'none';
+  return attempts
+    .map(a => `T${a.tier}:${a.provider}[${a.skipped ? 'skip' : (a.status || 'err')}]=${redactSecrets(a.reason)}`)
+    .join(' | ');
+}
+
+function attachClientAbort(req, res) {
+  const controller = new AbortController();
+  const trigger = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error('Client đã đóng kết nối'));
+    }
+  };
+  const onReqAborted = () => trigger();
+  const onResClose = () => {
+    if (!res.writableEnded) trigger();
+  };
+  if (req && typeof req.on === 'function') req.on('aborted', onReqAborted);
+  if (res && typeof res.on === 'function') res.on('close', onResClose);
+
+  const detach = () => {
+    if (req && typeof req.off === 'function') req.off('aborted', onReqAborted);
+    else if (req && typeof req.removeListener === 'function') req.removeListener('aborted', onReqAborted);
+    if (res && typeof res.off === 'function') res.off('close', onResClose);
+    else if (res && typeof res.removeListener === 'function') res.removeListener('close', onResClose);
+  };
+  return { signal: controller.signal, detach };
+}
+
+function readNextChunk(reader, idleMs, abortSignal) {
+  return new Promise((resolve, reject) => {
+    if (abortSignal && abortSignal.aborted) {
+      const err = new Error('Client đã đóng kết nối');
+      err.code = 'CLIENT_DISCONNECTED';
+      return reject(err);
+    }
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      fn(val);
+    };
+    const onAbort = () => {
+      const err = new Error('Client đã đóng kết nối');
+      err.code = 'CLIENT_DISCONNECTED';
+      finish(reject, err);
+    };
+    const timer = setTimeout(() => {
+      const err = new Error(`quá thời gian chờ chunk SSE (${idleMs}ms)`);
+      err.code = 'STREAM_IDLE_TIMEOUT';
+      finish(reject, err);
+    }, idleMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    if (abortSignal) abortSignal.addEventListener('abort', onAbort, { once: true });
+
+    reader.read().then(
+      chunk => finish(resolve, chunk),
+      err => finish(reject, err)
+    );
+  });
+}
+
+async function pipeUpstream(stream, res, options = {}) {
+  const { signal, cleanup, requestId = '-', model = '-', provider = 'upstream' } = options;
+  const idleMs = streamIdleTimeoutMs();
   const reader = stream.getReader();
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      if ((signal && signal.aborted) || res.destroyed || res.writableEnded) {
+        break;
+      }
+      const { done, value } = await readNextChunk(reader, idleMs, signal);
       if (done) break;
+      if ((signal && signal.aborted) || res.destroyed || res.writableEnded) {
+        break;
+      }
       res.write(Buffer.from(value));
     }
   } catch (err) {
-    try {
-      res.write(`data: ${JSON.stringify({
-        error: { message: `Upstream stream bị ngắt: ${err.message}`, type: 'upstream_error' }
-      })}\n\n`);
-      res.write('data: [DONE]\n\n');
-    } catch (_) {
-      // client already gone
+    const clientGone = (err && err.code === 'CLIENT_DISCONNECTED') ||
+      (signal && signal.aborted) ||
+      Boolean(res.destroyed);
+    if (!clientGone) {
+      console.warn(`[chat-router] req=${requestId} model=${model} provider=${provider} stream interrupted: ${redactSecrets(err.message)}`);
+      try {
+        res.write(`data: ${JSON.stringify({
+          error: { message: `Upstream stream bị ngắt: ${redactSecrets(err.message)}`, type: 'upstream_error' }
+        })}\n\n`);
+        res.write('data: [DONE]\n\n');
+      } catch (_) {
+        // client already gone
+      }
     }
   } finally {
-    try { res.end(); } catch (_) { /* already ended */ }
+    try { await reader.cancel(); } catch (_) { /* already closed */ }
+    try { reader.releaseLock(); } catch (_) { /* ignore */ }
+    if (typeof cleanup === 'function') {
+      try { cleanup(); } catch (_) { /* ignore */ }
+    }
+    try {
+      if (!res.writableEnded) res.end();
+    } catch (_) { /* already ended */ }
   }
 }
 
@@ -333,6 +469,10 @@ module.exports = async function handler(req, res) {
   const metaPayload = buildPayload(baseInput, { model: upstreamModel, stream });
   const groqPayload = buildPayload({ ...baseInput, model: resolveGroqModel() }, { model: resolveGroqModel(), stream });
 
+  const requestStartedAt = Date.now();
+  const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
+  const clientConn = attachClientAbort(req, res);
+
   // 4. Tier chain. A tier only runs when the previous one failed or was skipped.
   const tiers = [
     {
@@ -346,93 +486,123 @@ module.exports = async function handler(req, res) {
           messages: prunedMessages,
           model: requestedModel,
           temperature: finalTemperature,
-          top_p: finalTopP
+          top_p: finalTopP,
+          signal: clientConn.signal
         })
     },
     {
       tier: 2,
       provider: 'meta-model-api',
-      run: () => tryMetaModelApi({ payload: metaPayload, stream })
+      run: () => tryMetaModelApi({ payload: metaPayload, stream, signal: clientConn.signal })
     },
     {
       tier: 3,
       provider: 'groq-free',
-      run: () => tryGroq({ payload: groqPayload, stream })
+      run: () => tryGroq({ payload: groqPayload, stream, signal: clientConn.signal })
     }
   ];
 
   const attempts = [];
   let winner = null;
 
-  for (const tier of tiers) {
-    let result;
-    try {
-      result = await tier.run();
-    } catch (err) {
-      result = { ok: false, reason: `${tier.provider} lỗi: ${err.message}` };
-    }
-
-    if (result.ok) {
-      winner = { ...result, tier: tier.tier, provider: tier.provider };
-      break;
-    }
-    attempts.push({
-      tier: tier.tier,
-      provider: tier.provider,
-      status: result.status || null,
-      skipped: Boolean(result.skipped),
-      reason: result.reason || 'không rõ lý do'
-    });
-  }
-
-  if (!winner) {
-    const configured = attempts.some(attempt => !attempt.skipped);
-    // The reasons each tier failed must reach journalctl; without this the
-    // service looks healthy while every request 502s. Never log keys, cookies,
-    // Authorization headers or user message content — attempts carry only
-    // provider, HTTP status/skip flag and a short sanitised reason.
-    console.error('[chat/completions] tất cả upstream đều thất bại', JSON.stringify({
-      code: configured ? 'ALL_UPSTREAMS_FAILED' : 'NO_UPSTREAM_CONFIGURED',
-      model: requestedModel,
-      attempts
-    }));
-    return res.status(configured ? 502 : 503).json({
-      error: {
-        message: configured
-          ? 'Tất cả upstream đều thất bại; router không tạo câu trả lời thay cho model.'
-          : 'Router chưa được cấu hình upstream nào. Điền MODEL_API_KEY hoặc kết nối phiên Muse.',
-        type: 'upstream_error',
-        code: configured ? 'ALL_UPSTREAMS_FAILED' : 'NO_UPSTREAM_CONFIGURED',
-        attempts
+  try {
+    for (const tier of tiers) {
+      if (clientConn.signal.aborted) {
+        attempts.push({
+          tier: tier.tier,
+          provider: tier.provider,
+          status: null,
+          skipped: true,
+          reason: 'Client đã đóng kết nối trước khi gọi tầng này'
+        });
+        break;
       }
-    });
-  }
 
-  const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
-  const promptTokens = estimateChatTokens(prunedMessages);
-  const routerMeta = { tier: winner.tier, provider: winner.provider, attempts };
+      let result;
+      try {
+        result = await tier.run();
+      } catch (err) {
+        result = { ok: false, reason: `${tier.provider} lỗi: ${err.message}` };
+      }
 
-  res.setHeader('X-Muse-Router-Tier', String(winner.tier));
-  res.setHeader('X-Muse-Router-Provider', winner.provider);
-
-  // 5a. Streaming: real SSE passthrough for tiers 2/3, single honest chunk for tier 1.
-  if (stream) {
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('X-Accel-Buffering', 'no');
-
-    if (winner.tier === 1) {
-      // The gateway answers with one JSON payload, so there is nothing to stream from it.
-      res.write(sseChunk(completionId, requestedModel, { role: 'assistant', content: winner.text }));
-      res.write(sseChunk(completionId, requestedModel, {}, 'stop'));
-      res.write('data: [DONE]\n\n');
-      res.end();
-      recordUsage(account, estimateBpeTokens(winner.text));
-      return;
+      if (result.ok) {
+        winner = { ...result, tier: tier.tier, provider: tier.provider };
+        break;
+      }
+      attempts.push({
+        tier: tier.tier,
+        provider: tier.provider,
+        status: result.status || null,
+        skipped: Boolean(result.skipped),
+        reason: result.reason || 'không rõ lý do'
+      });
     }
 
-    return pipeUpstream(winner.stream, res);
-  }
+    const elapsedMs = Date.now() - requestStartedAt;
+
+    if (!winner) {
+      clientConn.detach();
+      const configured = attempts.some(attempt => !attempt.skipped);
+      const httpStatus = configured ? 502 : 503;
+      console.error(
+        `[chat-router] FAIL status=${httpStatus} id=${completionId} model=${requestedModel} tools=${wantsTools} stream=${stream} duration=${elapsedMs}ms attempts=[${formatAttemptsForLog(attempts)}]`
+      );
+      if (res.writableEnded || res.destroyed) return;
+      return res.status(httpStatus).json({
+        error: {
+          message: configured
+            ? 'Tất cả upstream đều thất bại; router không tạo câu trả lời thay cho model.'
+            : 'Router chưa được cấu hình upstream nào. Điền MODEL_API_KEY hoặc kết nối phiên Muse.',
+          type: 'upstream_error',
+          code: configured ? 'ALL_UPSTREAMS_FAILED' : 'NO_UPSTREAM_CONFIGURED',
+          attempts
+        }
+      });
+    }
+
+    if (attempts.some(attempt => !attempt.skipped)) {
+      console.warn(
+        `[chat-router] FALLBACK winner=T${winner.tier}:${winner.provider} id=${completionId} model=${requestedModel} tools=${wantsTools} stream=${stream} duration=${elapsedMs}ms prior=[${formatAttemptsForLog(attempts)}]`
+      );
+    }
+
+    const promptTokens = estimateChatTokens(prunedMessages);
+    const routerMeta = { tier: winner.tier, provider: winner.provider, attempts };
+
+    res.setHeader('X-Muse-Router-Tier', String(winner.tier));
+    res.setHeader('X-Muse-Router-Provider', winner.provider);
+
+    // 5a. Streaming: real SSE passthrough for tiers 2/3, single honest chunk for tier 1.
+    if (stream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+
+      if (winner.tier === 1) {
+        clientConn.detach();
+        // The gateway answers with one JSON payload, so there is nothing to stream from it.
+        res.write(sseChunk(completionId, requestedModel, { role: 'assistant', content: winner.text }));
+        res.write(sseChunk(completionId, requestedModel, {}, 'stop'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+        recordUsage(account, estimateBpeTokens(winner.text));
+        return;
+      }
+
+      try {
+        return await pipeUpstream(winner.stream, res, {
+          signal: clientConn.signal,
+          cleanup: winner.cleanup,
+          requestId: completionId,
+          model: requestedModel,
+          provider: winner.provider
+        });
+      } finally {
+        clientConn.detach();
+      }
+    }
+
+    clientConn.detach();
 
   // 5b. Non-streaming JSON.
   let message;
@@ -458,20 +628,23 @@ module.exports = async function handler(req, res) {
 
   recordUsage(account, usage.completion_tokens);
 
-  return res.status(200).json({
-    id: completionId,
-    object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
-    model: requestedModel,
-    choices: [{ index: 0, message, finish_reason: finishReason }],
-    usage,
-    router: routerMeta,
-    cs229_metadata: {
-      temperature: finalTemperature,
-      top_p: finalTopP,
-      preset: body.preset || (persona ? persona.defaultPreset : 'custom'),
-      persona: persona ? persona.name : 'Foundation Model',
-      context_pruned: workingMessages.length !== prunedMessages.length
-    }
-  });
+    return res.status(200).json({
+      id: completionId,
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model: requestedModel,
+      choices: [{ index: 0, message, finish_reason: finishReason }],
+      usage,
+      router: routerMeta,
+      cs229_metadata: {
+        temperature: finalTemperature,
+        top_p: finalTopP,
+        preset: body.preset || (persona ? persona.defaultPreset : 'custom'),
+        persona: persona ? persona.name : 'Foundation Model',
+        context_pruned: workingMessages.length !== prunedMessages.length
+      }
+    });
+  } finally {
+    clientConn.detach();
+  }
 };

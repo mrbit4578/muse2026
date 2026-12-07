@@ -254,7 +254,9 @@ test('node_id is persisted in DATA_DIR and survives a restart', async () => {
   assert.equal(second, first);
   const file = path.join(dataDir, 'node-id.json');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).node_id, first);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
 
   resetNodeIdCache();
   assert.equal(loadNodeId(), first, 'a new process must read the saved id, not invent one');

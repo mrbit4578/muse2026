@@ -3,6 +3,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const SCRIPT_PATH = path.join(__dirname, 'muse_auth_bridge.py');
@@ -17,9 +18,49 @@ class BridgeError extends Error {
   }
 }
 
+function splitCommandArgs(input) {
+  const str = String(input || '').trim();
+  if (!str) return [];
+
+  // Handle unquoted `${process.execPath} ${scriptPath}` when execPath or scriptPath has spaces.
+  if (process.execPath && str.startsWith(`${process.execPath} `)) {
+    const rest = str.slice(process.execPath.length + 1).trim();
+    if (!rest) return [process.execPath];
+    if (!rest.startsWith('"') && !rest.startsWith("'") && fs.existsSync(rest)) {
+      return [process.execPath, rest];
+    }
+    return [process.execPath, ...splitCommandArgs(rest)];
+  }
+
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length) tokens.push(current);
+  return tokens;
+}
+
 function bridgeCommand() {
   const custom = process.env.MUSE_AUTH_BRIDGE_CMD;
-  if (custom && custom.trim()) return custom.trim().split(/\s+/);
+  if (custom && custom.trim()) return splitCommandArgs(custom);
   return [process.env.MUSE_AUTH_BRIDGE_PYTHON || 'python3', SCRIPT_PATH];
 }
 
