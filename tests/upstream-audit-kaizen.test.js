@@ -104,6 +104,7 @@ test('1. [Tier2 Keep-Alive] recovers and avoids stale keep-alive socket drop on 
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${port}/v1`,
       MODEL_API_KEY: 'test-meta-key-keepalive',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_UPSTREAM_TIMEOUT_MS: '5000'
     }, async () => {
       const payload = buildPayload(
@@ -173,6 +174,7 @@ test('2. [Tier2 Retry] retries once on abrupt socket reset before response and o
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${port}/v1`,
       MODEL_API_KEY: 'test-meta-key-retry',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_UPSTREAM_TIMEOUT_MS: '5000',
       MUSE_UPSTREAM_RETRY_DELAY_MS: '20'
     }, async () => {
@@ -227,6 +229,7 @@ test('3. [Tier2 Timeout Mismatch] aborts hung headers fast via first-byte timeou
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${port}/v1`,
       MODEL_API_KEY: 'test-meta-key-hang',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_UPSTREAM_TIMEOUT_MS: '600000', // Production default: 10 minutes!
       MUSE_UPSTREAM_FIRST_BYTE_TIMEOUT_MS: '200',
       MUSE_UPSTREAM_RETRIES: '0'
@@ -298,6 +301,7 @@ test('4. [Stream Lifecycle] client disconnect cancels upstream stream socket, an
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${upPort}/v1`,
       MODEL_API_KEY: 'test-meta-stream-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_ROUTER_API_KEYS: 'sk-muse-audit-stream-key',
       MUSE_UPSTREAM_TIMEOUT_MS: '600000',
       MUSE_STREAM_IDLE_TIMEOUT_MS: '300'
@@ -376,6 +380,7 @@ test('5. [Error Diagnostics] network error surfaces underlying socket cause inst
   await withEnv({
     META_API_BASE_URL: `http://127.0.0.1:${closedPort}/v1`,
     MODEL_API_KEY: 'test-meta-cause-key',
+    MUSE_ALLOW_PAID_FALLBACK: 'true',
     MUSE_UPSTREAM_RETRIES: '0'
   }, async () => {
     const payload = buildPayload(
@@ -443,6 +448,7 @@ test('6. [OpenCode Tool-Calls Pruning] >20 messages with assistant tool_calls + 
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${port}/v1`,
       MODEL_API_KEY: 'test-meta-prune-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_ROUTER_API_KEYS: 'sk-muse-opencode-prune-key',
       GROQ_API_KEY: ''
     }, async () => {
@@ -514,6 +520,7 @@ test('7. [Journal Logging] logs upstream failures to stderr/journal with tier re
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${closedPort}/v1`,
       MODEL_API_KEY: secretMetaKey,
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_ROUTER_API_KEYS: secretRouterKey,
       GROQ_API_KEY: '',
       MUSE_UPSTREAM_RETRIES: '0'
@@ -589,6 +596,7 @@ test('8. [Tier1 Playground Bug] Muse canned error reply ("Sorry, I ran into a pr
       MUSE_GATEWAY_WAIT_MS: '1000',
       META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
       MODEL_API_KEY: 'test-meta-fallback-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       GROQ_API_KEY: ''
     }, async () => {
       resetSessionCache();
@@ -777,12 +785,15 @@ test('10. [Tier1 Fast-Fail & Bridge Spaces] aborts polling immediately when chat
 });
 
 // ---------------------------------------------------------------------------
-// 11. Free-First + Paid Meta Cost Guard (MUSE_ALLOW_PAID_FALLBACK, HTTP 402 circuit breaker, daily budget)
+// 11. Free-First + Paid Meta Cost Guard (default-off MUSE_ALLOW_PAID_FALLBACK, Groq 429 fallback, HTTP 402 circuit breaker, DATA_DIR daily budget)
 // ---------------------------------------------------------------------------
-test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker, and daily token budget block paid Meta API calls', async () => {
+test('11. [Cost Guard] default-off MUSE_ALLOW_PAID_FALLBACK, Groq 429 fallback, HTTP 402 circuit breaker, and DATA_DIR daily budget', async () => {
   const sockets = new Set();
+  const groqSockets = new Set();
   let metaHits = 0;
+  let groqHits = 0;
   let metaMode = '402_billing';
+  let groqMode = '429_rate_limit';
 
   const metaServer = http.createServer((req, res) => {
     req.on('data', () => {});
@@ -807,6 +818,37 @@ test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker,
   metaServer.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
   const metaPort = await listenServer(metaServer);
 
+  const groqServer = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => {
+      groqHits += 1;
+      if (groqMode === '429_rate_limit') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'rate_limit_exceeded' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-groq-free',
+        object: 'chat.completion',
+        created: 1,
+        model: 'llama-3.3-70b-versatile',
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{ id: 'call_groq_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' } }]
+          },
+          finish_reason: 'tool_calls'
+        }],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+      }));
+    });
+  });
+  groqServer.on('connection', s => { groqSockets.add(s); s.on('close', () => groqSockets.delete(s)); });
+  const groqPort = await listenServer(groqServer);
+
   const callChat = async () => {
     const req = Object.assign(new EventEmitter(), {
       method: 'POST',
@@ -830,24 +872,50 @@ test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker,
     return { statusCode, body };
   };
 
+  const budgetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-paid-budget-'));
   try {
-    // 11a. MUSE_ALLOW_PAID_FALLBACK=false skips Meta API without making any HTTP request
+    // 11a. Default (MUSE_ALLOW_PAID_FALLBACK unset) skips Meta API without making any HTTP request
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
       MODEL_API_KEY: 'test-meta-cost-key',
       GROQ_API_KEY: '',
       MUSE_ROUTER_API_KEYS: 'sk-muse-cost-guard-key',
-      MUSE_ALLOW_PAID_FALLBACK: 'false'
+      MUSE_ALLOW_PAID_FALLBACK: undefined
     }, async () => {
       resetPaidCostGuard();
       metaHits = 0;
       const r = await callChat();
       assert.equal(r.statusCode, 503);
-      assert.equal(metaHits, 0, 'MUSE_ALLOW_PAID_FALLBACK=false must prevent any Meta API HTTP call');
+      assert.equal(metaHits, 0, 'Default MUSE_ALLOW_PAID_FALLBACK=false must prevent any Meta API HTTP call');
       assert.match(r.body.error.attempts[2].reason, /MUSE_ALLOW_PAID_FALLBACK=false/);
     });
 
-    // 11b. HTTP 402 billing_not_configured trips circuit breaker so 2nd call skips Meta API immediately
+    // 11b. Groq 429 falls back to paid Meta API only when MUSE_ALLOW_PAID_FALLBACK=true
+    await withEnv({
+      DATA_DIR: budgetDir,
+      GROQ_API_BASE_URL: `http://127.0.0.1:${groqPort}/v1`,
+      GROQ_API_KEY: 'test-groq-429-key',
+      META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
+      MODEL_API_KEY: 'test-meta-cost-key',
+      MUSE_ROUTER_API_KEYS: 'sk-muse-cost-guard-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true'
+    }, async () => {
+      resetPaidCostGuard({ clearPersisted: true });
+      groqMode = '429_rate_limit';
+      metaMode = '200_ok';
+      groqHits = 0;
+      metaHits = 0;
+
+      const r = await callChat();
+      assert.equal(r.statusCode, 200);
+      assert.equal(groqHits, 1, 'Groq free tier must be tried first');
+      assert.equal(metaHits, 1, 'Meta API must run as fallback after Groq 429');
+      assert.equal(r.body.router.tier, 3);
+      assert.equal(r.body.router.provider, 'meta-model-api');
+      assert.equal(r.body.router.attempts[1].status, 429);
+    });
+
+    // 11c. HTTP 402 billing_not_configured trips circuit breaker so 2nd call skips Meta API immediately
     await withEnv({
       META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
       MODEL_API_KEY: 'test-meta-cost-key',
@@ -870,8 +938,9 @@ test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker,
       assert.match(r2.body.error.attempts[2].reason, /ngắt mạch/);
     });
 
-    // 11c. MUSE_PAID_DAILY_TOKEN_BUDGET caps daily token usage on Meta API
+    // 11d. MUSE_PAID_DAILY_TOKEN_BUDGET is persisted in DATA_DIR/paid-usage.json across restarts
     await withEnv({
+      DATA_DIR: budgetDir,
       META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
       MODEL_API_KEY: 'test-meta-cost-key',
       GROQ_API_KEY: '',
@@ -879,7 +948,7 @@ test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker,
       MUSE_ALLOW_PAID_FALLBACK: 'true',
       MUSE_PAID_DAILY_TOKEN_BUDGET: '100'
     }, async () => {
-      resetPaidCostGuard();
+      resetPaidCostGuard({ clearPersisted: true });
       metaMode = '200_ok';
       metaHits = 0;
 
@@ -888,13 +957,21 @@ test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker,
       assert.equal(r1.body.router.provider, 'meta-model-api');
       assert.equal(metaHits, 1);
 
+      const usageFile = path.join(budgetDir, 'paid-usage.json');
+      assert.equal(fs.existsSync(usageFile), true, 'paid-usage.json must be written to DATA_DIR');
+      assert.equal(JSON.parse(fs.readFileSync(usageFile, 'utf8')).tokensUsed, 100);
+
+      // Simulate process restart (clear in-memory cache without deleting DATA_DIR/paid-usage.json)
+      resetPaidCostGuard({ clearPersisted: false });
+
       const r2 = await callChat();
       assert.equal(r2.statusCode, 503);
-      assert.equal(metaHits, 1, 'Daily token budget (100) must block further paid Meta API calls');
+      assert.equal(metaHits, 1, 'Daily token budget (100) persisted in DATA_DIR must block further paid Meta API calls');
       assert.match(r2.body.error.attempts[2].reason, /ngân sách ngày/);
     });
   } finally {
-    resetPaidCostGuard();
+    resetPaidCostGuard({ clearPersisted: true });
     await closeServer(metaServer, sockets);
+    await closeServer(groqServer, groqSockets);
   }
 });

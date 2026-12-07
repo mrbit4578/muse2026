@@ -5,6 +5,8 @@
 // Only environment variable NAMES are referenced here; never hardcode a key.
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { chatWithMuse, MuseGatewayError } = require('./muse-gateway');
 
 const NATIVE_FETCH = globalThis.fetch;
@@ -88,11 +90,49 @@ const paidGuardState = {
   blockedUntil: 0,
   blockReason: '',
   day: '',
-  tokensUsed: 0
+  tokensUsed: 0,
+  loadedFile: ''
 };
 
 function currentUtcDay() {
   return new Date().toISOString().slice(0, 10);
+}
+
+function paidUsageFile() {
+  const dir = env('DATA_DIR', '');
+  return dir ? path.join(dir, 'paid-usage.json') : '';
+}
+
+function loadDailyUsage(today) {
+  const file = paidUsageFile();
+  if (!file) return;
+  if (paidGuardState.loadedFile === file && paidGuardState.day === today) return;
+  paidGuardState.loadedFile = file;
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (saved && saved.day === today && Number.isFinite(Number(saved.tokensUsed))) {
+      paidGuardState.tokensUsed = Math.max(0, Math.round(Number(saved.tokensUsed)));
+    }
+  } catch (_) {
+    // Missing or unreadable file — keep in-memory counter.
+  }
+}
+
+function persistDailyUsage() {
+  const file = paidUsageFile();
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({
+      day: paidGuardState.day,
+      tokensUsed: paidGuardState.tokensUsed,
+      updatedAt: new Date().toISOString()
+    })}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (_) {
+    // Non-fatal: in-memory guard still protects the running process.
+  }
 }
 
 function resetDailyBudgetIfNeeded() {
@@ -100,12 +140,14 @@ function resetDailyBudgetIfNeeded() {
   if (paidGuardState.day !== today) {
     paidGuardState.day = today;
     paidGuardState.tokensUsed = 0;
+    paidGuardState.loadedFile = '';
   }
+  loadDailyUsage(today);
 }
 
 function paidFallbackAllowed() {
-  const raw = env('MUSE_ALLOW_PAID_FALLBACK', 'true').toLowerCase();
-  return raw !== 'false' && raw !== '0' && raw !== 'no' && raw !== 'off';
+  const raw = env('MUSE_ALLOW_PAID_FALLBACK', 'false').toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
 }
 
 function paidDailyTokenBudget() {
@@ -121,13 +163,21 @@ function recordPaidTokens(tokens) {
   if (!Number.isFinite(n) || n <= 0) return;
   resetDailyBudgetIfNeeded();
   paidGuardState.tokensUsed += Math.round(n);
+  persistDailyUsage();
 }
 
-function resetPaidCostGuard() {
+function resetPaidCostGuard({ clearPersisted = false } = {}) {
   paidGuardState.blockedUntil = 0;
   paidGuardState.blockReason = '';
   paidGuardState.day = '';
   paidGuardState.tokensUsed = 0;
+  paidGuardState.loadedFile = '';
+  if (clearPersisted) {
+    const file = paidUsageFile();
+    if (file) {
+      try { fs.unlinkSync(file); } catch (_) {}
+    }
+  }
 }
 
 function checkPaidCostGuard() {

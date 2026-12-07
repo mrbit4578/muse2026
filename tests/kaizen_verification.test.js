@@ -116,6 +116,7 @@ async function runTests() {
   // ---- Router test fixtures: local upstream, never a hardcoded answer ----
   process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-kaizen-data-'));
   process.env.MODEL_API_KEY = 'test-model-api-key';
+  process.env.MUSE_ALLOW_PAID_FALLBACK = 'true';
   process.env.META_API_BASE_URL = 'http://127.0.0.1:65500/v1';
   process.env.MUSE_UPSTREAM_MODEL = 'muse-spark-1.3';
   delete process.env.GROQ_API_KEY;
