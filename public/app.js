@@ -418,12 +418,14 @@ function saveAccountToLocalPool(acc) {
   }
   saveLocalAccounts(list);
 
-  // Sync to serverless backend
-  fetch('/api/accounts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'sync', ...acc })
-  }).catch(() => {});
+  // Sync to serverless backend (owner-only: send the account's own key)
+  if (acc.apiKey) {
+    fetch('/api/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${acc.apiKey}` },
+      body: JSON.stringify({ action: 'sync', ...acc })
+    }).catch(() => {});
+  }
 }
 
 function formatLastChecked(iso) {
@@ -607,18 +609,20 @@ async function updateAccountCookie(id, email) {
 
   const list = getLocalAccounts();
   const acc = list.find(a => (id && a.id === id) || (email && a.email && a.email.toLowerCase().trim() === email.toLowerCase().trim()));
-  if (acc) {
-    acc.cookieString = cookieStr.trim();
-    acc.status = 'Đang kiểm tra...';
-    saveLocalAccounts(list);
+  if (!acc || !acc.apiKey) {
+    showNotice('Không có key của tài khoản này trong trình duyệt — hãy kết nối lại tài khoản để cập nhật Cookie.', 'error');
+    return;
   }
+  acc.cookieString = cookieStr.trim();
+  acc.status = 'Đang kiểm tra...';
+  saveLocalAccounts(list);
 
   showNotice(`Đang kiểm tra và lưu Cookie cho ${email}...`, 'info');
 
   try {
     const res = await fetch('/api/accounts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${acc.apiKey}` },
       body: JSON.stringify({
         action: 'sync',
         id: acc?.id || id,
@@ -748,11 +752,23 @@ async function checkAllAccountsLive() {
 async function deleteAccount(id, email) {
   if (!confirm(`Bạn có chắc muốn xóa tài khoản ${email || id} khỏi pool?`)) return;
   try {
-    await fetch('/api/accounts', {
+    const local = getLocalAccounts().find(a =>
+      (id && a.id === id) || (email && a.email && a.email.toLowerCase().trim() === email.toLowerCase().trim())
+    );
+    if (!local || !local.apiKey) {
+      showNotice('Không có key của tài khoản này trong trình duyệt — không thể xóa trên server.', 'error');
+      return;
+    }
+    const res = await fetch('/api/accounts', {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, email })
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${local.apiKey}` },
+      body: JSON.stringify({ id: local.id || id, apiKey: local.apiKey })
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success !== true) {
+      showNotice(data.error || 'Không xóa được tài khoản trên server', 'error');
+      return;
+    }
 
     const list = getLocalAccounts().filter(a => 
       a.id !== id && (!email || a.email.toLowerCase().trim() !== email.toLowerCase().trim())

@@ -91,8 +91,9 @@ async function requestHandler(req, res) {
       }
     } catch {}
 
-    // Parse body if POST/PUT and not already parsed
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && !req.body) {
+    // Parse body if POST/PUT/PATCH/DELETE and not already parsed
+    // (DELETE /api/accounts carries the target id in its body).
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.body) {
       try {
         const buffers = [];
         for await (const chunk of req) {

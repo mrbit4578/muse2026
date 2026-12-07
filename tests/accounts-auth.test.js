@@ -133,3 +133,97 @@ test('OPTIONS preflight is answered without touching the pool', async () => {
   assert.equal(res.statusCode, 200);
   assert.match(res.headers['Access-Control-Allow-Methods'], /GET/);
 });
+
+// --- Write paths: POST sync must be owner-only -----------------------------
+
+const syncBody = (overrides = {}) => ({
+  action: 'sync',
+  id: ALICE.id,
+  email: ALICE.email,
+  apiKey: ALICE_KEY,
+  cookies: { hatch_sess: 'session-secret-alice' },
+  plan: 'Pro / Unlimited',
+  ...overrides
+});
+
+test('sync without auth is rejected and writes nothing', async () => {
+  const res = await call('POST', { body: syncBody({ quota: { total: 5, used: 1, remaining: 4 } }) });
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.code, 'UNAUTHORIZED');
+
+  const pool = await call('GET', { headers: { Authorization: `Bearer ${ALICE_KEY}` } });
+  const alice = pool.body.accounts.find(a => a.id === ALICE.id);
+  assert.notEqual(alice.quota.total, 5, 'unauthenticated sync must not change the record');
+});
+
+test('sync with a Bearer key that does not match the body apiKey is rejected', async () => {
+  const mismatch = await call('POST', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: syncBody({ apiKey: BOB_KEY })
+  });
+  assert.equal(mismatch.statusCode, 401);
+
+  const missingKey = await call('POST', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: syncBody({ apiKey: undefined })
+  });
+  assert.equal(missingKey.statusCode, 401, 'blind writes by id/email must be refused');
+
+  const otherRecord = await call('POST', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: syncBody({ id: BOB.id, email: BOB.email, apiKey: ALICE_KEY })
+  });
+  assert.equal(otherRecord.statusCode, 401, 'own key cannot overwrite another account');
+});
+
+test('sync with the matching Bearer key succeeds', async () => {
+  const res = await call('POST', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: syncBody({ quota: { total: 5, used: 1, remaining: 4 } })
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.account.apiKey, ALICE_KEY);
+  assert.equal(res.body.account.quota.total, 5);
+});
+
+// --- Write paths: DELETE must be owner-only (last: it shrinks the pool) -----
+
+test('DELETE without auth is rejected and leaves the pool intact', async () => {
+  const res = await call('DELETE', { body: { id: ALICE.id } });
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.code, 'UNAUTHORIZED');
+
+  const pool = await call('GET');
+  assert.equal(pool.body.count, 2);
+});
+
+test('DELETE with a wrong key or another account\'s key is rejected', async () => {
+  const wrong = await call('DELETE', {
+    headers: { Authorization: 'Bearer sk-muse-not-a-real-key' },
+    body: { id: ALICE.id }
+  });
+  assert.equal(wrong.statusCode, 401);
+
+  const crossAccount = await call('DELETE', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: { id: BOB.id }
+  });
+  assert.equal(crossAccount.statusCode, 401, 'a key cannot delete another account');
+
+  const pool = await call('GET');
+  assert.equal(pool.body.count, 2);
+});
+
+test('DELETE with the account\'s own key removes it', async () => {
+  const res = await call('DELETE', {
+    headers: { Authorization: `Bearer ${ALICE_KEY}` },
+    body: { id: ALICE.id, apiKey: ALICE_KEY }
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+
+  const pool = await call('GET');
+  assert.equal(pool.body.count, 1);
+  assert.equal(pool.body.accounts.some(a => a.id === ALICE.id), false);
+});

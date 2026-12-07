@@ -362,15 +362,16 @@ async function runTests() {
     };
     const { req: syncReq, res: syncRes, resData: syncData } = mockReqRes({
       method: 'POST',
+      headers: { Authorization: `Bearer ${testAcc.apiKey}` },
       body: testAcc
     });
     await accountsHandler(syncReq, syncRes);
     assert.strictEqual(syncData.statusCode, 200);
     assert.strictEqual(syncData.body.success, true);
-    // The sync echo is public: it must not repeat a full email or key back.
-    assert.strictEqual(syncData.body.account.email, 'pi***@muse.ai');
-    assert.strictEqual(syncData.body.account.masked, true);
-    assert.strictEqual(syncData.body.account.apiKey, undefined);
+    // The owner authenticated with its own key, so the echo is its full record.
+    assert.strictEqual(syncData.body.account.email, 'pilot@muse.ai');
+    assert.strictEqual(syncData.body.account.masked, false);
+    assert.strictEqual(syncData.body.account.apiKey, testAcc.apiKey);
 
     // List
     const { req: listReq, res: listRes, resData: listData } = mockReqRes({ method: 'GET' });
@@ -419,6 +420,7 @@ async function runTests() {
     const accountsHandler = require('../api/accounts');
     const { req, res, resData } = mockReqRes({
       method: 'DELETE',
+      headers: { Authorization: `Bearer sk-muse-live-test-key-12345678` },
       body: { id: 'acc_test_live_01' }
     });
     await accountsHandler(req, res);
@@ -480,13 +482,16 @@ async function runTests() {
     // Account sync must also resolve to the identical deterministic key
     const syncRun = mockReqRes({
       method: 'POST',
+      headers: { Authorization: `Bearer ${key1}` },
       body: {
         action: 'sync',
+        apiKey: key1,
         email: 'meta_1401136416407282@muse.ai'
       }
     });
     await accountsHandler(syncRun.req, syncRun.res);
-    assert.strictEqual(syncRun.resData.body.account.masked, true, 'sync echo must be masked without auth');
+    assert.strictEqual(syncRun.resData.body.success, true);
+    assert.strictEqual(syncRun.resData.body.account.apiKey, key1, 'owner sees its own record in the sync echo');
     const poolRun = mockReqRes({
       method: 'GET',
       headers: { Authorization: `Bearer ${key1}` }
