@@ -1,6 +1,7 @@
 // API Handler: Register a Muse account from the cookies of a real browser tab
 // (DevTools / bookmarklet / Chrome extension) and issue a deterministic API key.
 const crypto = require('crypto');
+const rateLimit = require('../lib/rate-limit');
 
 if (!global.__MUSE_ACCOUNTS) {
   global.__MUSE_ACCOUNTS = new Map();
@@ -40,6 +41,12 @@ module.exports = async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ success: false, code: 'METHOD_NOT_ALLOWED', error: 'Chỉ hỗ trợ POST.' });
+  }
+
+  // 10 registrations per IP per minute by default
+  // (MUSE_RATE_LIMIT_EXTRACT_PER_MIN); rejected requests write nothing.
+  if (!rateLimit.enforce(req, res, 'extract')) {
+    return;
   }
 
   try {

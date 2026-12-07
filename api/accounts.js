@@ -1,6 +1,7 @@
 // API Handler: Manage & Live-Verify Account Pool
 const crypto = require('crypto');
 const { hydrate, persistQuietly } = require('./lib/account-store');
+const rateLimit = require('./lib/rate-limit');
 
 // Restore the pool from DATA_DIR/accounts.json so a service restart keeps accounts.
 hydrate();
@@ -106,7 +107,8 @@ function applyCors(req, res) {
 // ----------------------------------------------------
 // ⚡ LIVE ACCOUNT VERIFICATION ENGINE
 // ----------------------------------------------------
-async function verifyAccountLive(acc) {
+async function verifyAccountLive(acc, options = {}) {
+  const persist = options.persist !== false;
   const start = Date.now();
   let isLive = false;
   let latencyMs = 0;
@@ -215,14 +217,18 @@ async function verifyAccountLive(acc) {
     }
   }
 
-  // Update account record
-  acc.lastChecked = new Date().toISOString();
-  acc.liveVerified = isLive;
-  acc.status = statusText;
-  acc.latencyMs = latencyMs;
-  acc.vmState = vmState;
-  if (acc.quota) {
-    acc.quota.remaining = quotaRemaining;
+  // Update account record (live metrics only; never membership or credentials).
+  // A check made for an account the caller does not own is verified read-only,
+  // so one tenant's bearer cannot rewrite another tenant's record.
+  if (persist) {
+    acc.lastChecked = new Date().toISOString();
+    acc.liveVerified = isLive;
+    acc.status = statusText;
+    acc.latencyMs = latencyMs;
+    acc.vmState = vmState;
+    if (acc.quota) {
+      acc.quota.remaining = quotaRemaining;
+    }
   }
 
   return {
@@ -245,6 +251,13 @@ module.exports = async function handler(req, res) {
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
+  }
+
+  // Blunt abuse guard, before any read or write: POST /api/accounts is capped
+  // per IP (default 60/min, MUSE_RATE_LIMIT_ACCOUNTS_PER_MIN). A rejected
+  // request is a 429 and touches nothing.
+  if (req.method === 'POST' && !rateLimit.enforce(req, res, 'accounts')) {
+    return;
   }
 
   // Resolve the caller's own key once: a header that is present but invalid is
@@ -300,41 +313,72 @@ module.exports = async function handler(req, res) {
     const action = body.action || req.query?.action || 'check';
 
     // A. Check Live Status (Single or All)
+    // Checks are read-only for pool membership and credentials: they never
+    // create an account and never copy cookies/plan/quota from the body. They
+    // only refresh live metrics (status, latency, VM state, remaining quota),
+    // and only on records the caller proves ownership of with its own Bearer.
     if (action === 'check' || action === 'check_live' || action === 'check_all') {
+      if (!requesterKey) {
+        return res.status(401).json({
+          success: false,
+          error: 'Cần Authorization: Bearer <apiKey> để kiểm tra tài khoản.',
+          code: 'UNAUTHORIZED'
+        });
+      }
+
       const targetId = body.id || req.query?.id;
       const targetKey = body.apiKey || req.query?.apiKey;
       const targetEmail = (body.email || req.query?.email || '').trim().toLowerCase();
 
-      if ((action === 'check' || action === 'check_live') && (targetId || targetKey || targetEmail)) {
-        // Single Account Check
-        let targetAcc = null;
+      const findAccount = (id, key, email) => {
+        // id wins over key/email: asking for another record by id must resolve
+        // to that record (and then fail the ownership check), never silently
+        // fall back to the caller's own record.
+        const byId = id ? global.__MUSE_ACCOUNTS.get(id) : null;
+        if (byId) return byId;
         for (const [k, acc] of global.__MUSE_ACCOUNTS.entries()) {
-          if ((targetId && acc.id === targetId) ||
-              (targetKey && (acc.apiKey === targetKey || k === targetKey)) ||
-              (targetEmail && acc.email === targetEmail)) {
-            targetAcc = acc;
-            break;
+          if (key && (acc.apiKey === key || k === key)) return acc;
+        }
+        if (email) {
+          for (const acc of new Set(global.__MUSE_ACCOUNTS.values())) {
+            if ((acc.email || '').trim().toLowerCase() === email) return acc;
           }
         }
+        return null;
+      };
 
-        if (targetAcc) {
-          if (body.cookieString) targetAcc.cookieString = body.cookieString;
-          if (body.cookies) targetAcc.cookies = { ...(targetAcc.cookies || {}), ...body.cookies };
-          if (body.plan) targetAcc.plan = body.plan;
-          if (body.quota) targetAcc.quota = body.quota;
-        } else {
-          targetAcc = {
-            id: targetId || 'acc_' + crypto.randomBytes(6).toString('hex'),
-            email: targetEmail || 'user@muse.ai',
-            apiKey: targetKey || body.apiKey || 'sk-muse-' + crypto.randomBytes(24).toString('hex'),
-            cookies: body.cookies || {},
-            cookieString: body.cookieString || '',
-            quota: body.quota || { total: 1000000, used: 0, remaining: 1000000 },
-            plan: body.plan || 'Pro / Unlimited',
-            status: 'Sẵn sàng'
-          };
-          global.__MUSE_ACCOUNTS.set(targetAcc.id, targetAcc);
-          global.__MUSE_ACCOUNTS.set(targetAcc.apiKey, targetAcc);
+      if (action === 'check' || action === 'check_live') {
+        // Single Account Check: the body must name the key and the Bearer must
+        // be that same key, so nobody can probe or refresh another account.
+        if (!targetKey) {
+          return res.status(401).json({
+            success: false,
+            error: 'Thiếu apiKey trong body: không kiểm tra mù.',
+            code: 'UNAUTHORIZED'
+          });
+        }
+        if (targetKey !== requesterKey) {
+          return res.status(401).json({
+            success: false,
+            error: 'Bearer không khớp với apiKey của tài khoản cần kiểm tra.',
+            code: 'UNAUTHORIZED'
+          });
+        }
+
+        const targetAcc = findAccount(targetId, targetKey, targetEmail);
+        if (!targetAcc) {
+          return res.status(404).json({
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            error: 'Tài khoản chưa có trong pool: đồng bộ tài khoản trước khi kiểm tra.'
+          });
+        }
+        if (targetAcc.apiKey !== requesterKey) {
+          return res.status(401).json({
+            success: false,
+            error: 'Bearer không phải key của tài khoản này.',
+            code: 'UNAUTHORIZED'
+          });
         }
 
         const result = await verifyAccountLive(targetAcc);
@@ -346,39 +390,25 @@ module.exports = async function handler(req, res) {
         });
 
       } else {
-        // Check ALL Accounts concurrently
+        // Check ALL: only records already in the pool are checked. Body items
+        // are used to select records (by id / apiKey / email), never to create
+        // or overwrite them. Live metrics are persisted only for the caller's
+        // own accounts; other records are verified read-only.
         let listToCheck = [];
+        const seen = new Set();
         if (Array.isArray(body.accounts) && body.accounts.length > 0) {
-          const seen = new Set();
           for (const item of body.accounts) {
-            const accKey = (item.email || item.apiKey || item.id || '').toLowerCase().trim();
+            const itemEmail = (item.email || '').trim().toLowerCase();
+            const acc = findAccount(item.id, item.apiKey, itemEmail);
+            if (!acc) continue;
+            const accKey = (acc.email || acc.apiKey || acc.id || '').toLowerCase().trim();
             if (accKey && !seen.has(accKey)) {
               seen.add(accKey);
-              const itemEmail = (item.email || 'user@muse.ai').trim().toLowerCase();
-              const emailHash = crypto.createHash('sha256').update('muse_deterministic_salt_v2_' + itemEmail).digest('hex').slice(0, 36);
-              const deterministicKey = 'sk-muse-' + emailHash;
-              const deterministicId = 'acc_' + emailHash.slice(0, 10);
-              const isMeta = itemEmail.startsWith('meta_');
-              const accRecord = {
-                id: isMeta ? deterministicId : (item.id || deterministicId),
-                email: itemEmail,
-                apiKey: isMeta ? deterministicKey : (item.apiKey || deterministicKey),
-                cookies: item.cookies || {},
-                cookieString: item.cookieString || '',
-                plan: item.plan || 'Pro / Unlimited',
-                quota: item.quota || { total: 1000000, used: 0, remaining: 1000000 },
-                status: item.status || 'Đã kết nối',
-                connected: true,
-                liveVerified: Boolean((item.cookies || {}).hatch_sess)
-              };
-              global.__MUSE_ACCOUNTS.set(accRecord.id, accRecord);
-              global.__MUSE_ACCOUNTS.set(accRecord.apiKey, accRecord);
-              listToCheck.push(accRecord);
+              listToCheck.push(acc);
             }
           }
         } else {
-          const seen = new Set();
-          for (const [k, acc] of global.__MUSE_ACCOUNTS.entries()) {
+          for (const acc of global.__MUSE_ACCOUNTS.values()) {
             const accKey = (acc.email || acc.apiKey || acc.id || '').toLowerCase().trim();
             if (accKey && !seen.has(accKey)) {
               seen.add(accKey);
@@ -387,7 +417,9 @@ module.exports = async function handler(req, res) {
           }
         }
 
-        const results = await Promise.all(listToCheck.map(acc => verifyAccountLive(acc)));
+        const results = await Promise.all(
+          listToCheck.map(acc => verifyAccountLive(acc, { persist: acc.apiKey === requesterKey }))
+        );
         const liveCount = results.filter(r => r.isLive).length;
 
         return res.status(200).json({

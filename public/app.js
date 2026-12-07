@@ -647,6 +647,12 @@ async function checkAccountLive(id, apiKey) {
   const localList = getLocalAccounts();
   const acc = localList.find(a => (id && a.id === id) || (apiKey && a.apiKey === apiKey));
 
+  const targetKey = acc?.apiKey || apiKey || '';
+  if (!targetKey) {
+    showNotice('Tài khoản này không có API key trên trình duyệt nên không thể kiểm tra (chỉ thấy bản che).', 'error');
+    return;
+  }
+
   const row = document.getElementById(`acc-row-${id}`);
   let checkBtn = null;
   if (row) {
@@ -660,16 +666,12 @@ async function checkAccountLive(id, apiKey) {
   try {
     const res = await fetch('/api/accounts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
       body: JSON.stringify({
         action: 'check',
         id: acc?.id || id,
-        apiKey: acc?.apiKey || apiKey,
-        email: acc?.email,
-        cookies: acc?.cookies,
-        cookieString: acc?.cookieString,
-        plan: acc?.plan,
-        quota: acc?.quota
+        apiKey: targetKey,
+        email: acc?.email
       })
     });
     const data = await res.json();
@@ -711,12 +713,20 @@ async function checkAllAccountsLive() {
 
   try {
     const localList = getLocalAccounts();
+    // A single Bearer authorises the call; only records already in the pool are
+    // checked, and live metrics persist only for accounts this key owns.
+    const bearerKey = (localList.find(a => a.apiKey === currentApiKey)?.apiKey) ||
+      localList.find(a => a.apiKey)?.apiKey || '';
+    if (!bearerKey) {
+      showNotice('Chưa có API key nào trên trình duyệt: kết nối tài khoản trước khi Check All.', 'error');
+      return;
+    }
     const res = await fetch('/api/accounts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearerKey}` },
       body: JSON.stringify({
         action: 'check_all',
-        accounts: localList
+        accounts: localList.map(a => ({ id: a.id, email: a.email, apiKey: a.apiKey }))
       })
     });
     const data = await res.json();

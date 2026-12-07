@@ -387,7 +387,8 @@ async function runTests() {
     const accountsHandler = require('../api/accounts');
     const { req, res, resData } = mockReqRes({
       method: 'POST',
-      body: { action: 'check', id: 'acc_test_live_01' }
+      headers: { Authorization: `Bearer sk-muse-live-test-key-12345678` },
+      body: { action: 'check', id: 'acc_test_live_01', apiKey: 'sk-muse-live-test-key-12345678' }
     });
     await accountsHandler(req, res);
     assert.strictEqual(resData.statusCode, 200);
@@ -404,6 +405,7 @@ async function runTests() {
     const accountsHandler = require('../api/accounts');
     const { req, res, resData } = mockReqRes({
       method: 'POST',
+      headers: { Authorization: `Bearer sk-muse-live-test-key-12345678` },
       body: { action: 'check_all' }
     });
     await accountsHandler(req, res);
