@@ -1,6 +1,7 @@
 // Upstream clients for the OpenAI-compatible router behind /v1/chat/completions.
-// Tier 1: Muse session relay (cookie) | Tier 2: Meta Model API (MODEL_API_KEY)
-// Tier 3: free OpenAI-compatible provider such as Groq (GROQ_API_KEY).
+// Tier 1: Muse session relay (cookie, FREE)
+// Tier 2: Free OpenAI-compatible provider such as Groq (GROQ_API_KEY, FREE, supports tool_calls)
+// Tier 3: Meta Model API (MODEL_API_KEY, PAID fallback with cost guard).
 // Only environment variable NAMES are referenced here; never hardcode a key.
 'use strict';
 
@@ -78,6 +79,73 @@ function upstreamMaxRetries() {
 
 function upstreamRetryDelayMs() {
   return positiveNumber('MUSE_UPSTREAM_RETRY_DELAY_MS', 150);
+}
+
+// ---------------------------------------------------------------------------
+// Paid Tier (Meta Model API) Cost Guard & 402 Circuit Breaker
+// ---------------------------------------------------------------------------
+const paidGuardState = {
+  blockedUntil: 0,
+  blockReason: '',
+  day: '',
+  tokensUsed: 0
+};
+
+function currentUtcDay() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function resetDailyBudgetIfNeeded() {
+  const today = currentUtcDay();
+  if (paidGuardState.day !== today) {
+    paidGuardState.day = today;
+    paidGuardState.tokensUsed = 0;
+  }
+}
+
+function paidFallbackAllowed() {
+  const raw = env('MUSE_ALLOW_PAID_FALLBACK', 'true').toLowerCase();
+  return raw !== 'false' && raw !== '0' && raw !== 'no' && raw !== 'off';
+}
+
+function paidDailyTokenBudget() {
+  return nonNegativeInt('MUSE_PAID_DAILY_TOKEN_BUDGET', 0);
+}
+
+function paidCooldownMs() {
+  return positiveNumber('MUSE_PAID_COOLDOWN_MS', 30 * 60 * 1000);
+}
+
+function recordPaidTokens(tokens) {
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n <= 0) return;
+  resetDailyBudgetIfNeeded();
+  paidGuardState.tokensUsed += Math.round(n);
+}
+
+function resetPaidCostGuard() {
+  paidGuardState.blockedUntil = 0;
+  paidGuardState.blockReason = '';
+  paidGuardState.day = '';
+  paidGuardState.tokensUsed = 0;
+}
+
+function checkPaidCostGuard() {
+  if (!paidFallbackAllowed()) {
+    return 'Meta Model API đang khóa bởi MUSE_ALLOW_PAID_FALLBACK=false (chế độ chỉ dùng FREE)';
+  }
+  if (paidGuardState.blockedUntil > Date.now()) {
+    const mins = Math.max(1, Math.ceil((paidGuardState.blockedUntil - Date.now()) / 60000));
+    return `Meta Model API đang tạm ngắt mạch (${paidGuardState.blockReason || 'HTTP 402'}; thử lại sau ~${mins} phút)`;
+  }
+  const budget = paidDailyTokenBudget();
+  if (budget > 0) {
+    resetDailyBudgetIfNeeded();
+    if (paidGuardState.tokensUsed >= budget) {
+      return `Meta Model API đã chạm giới hạn ngân sách ngày (${paidGuardState.tokensUsed}/${budget} tokens)`;
+    }
+  }
+  return null;
 }
 
 // Obtain a non-pooling Undici Agent when running on Node's built-in fetch so
@@ -404,22 +472,6 @@ async function callOpenAICompatible(options) {
   return { ok: false, reason: `${options.provider} lỗi không xác định` };
 }
 
-async function tryMetaModelApi(options) {
-  const apiKey = env('MODEL_API_KEY', '');
-  if (!apiKey) {
-    return { ok: false, skipped: true, reason: 'Chưa cấu hình MODEL_API_KEY' };
-  }
-  return callOpenAICompatible({
-    base: metaApiBase(),
-    apiKey,
-    tier: 2,
-    provider: 'meta-model-api',
-    payload: options.payload,
-    stream: options.stream,
-    signal: options.signal
-  });
-}
-
 async function tryGroq(options) {
   const apiKey = env('GROQ_API_KEY', '');
   if (!apiKey) {
@@ -428,7 +480,7 @@ async function tryGroq(options) {
   return callOpenAICompatible({
     base: groqApiBase(),
     apiKey,
-    tier: 3,
+    tier: options.tier || 2,
     provider: 'groq-free',
     payload: options.payload,
     stream: options.stream,
@@ -436,9 +488,36 @@ async function tryGroq(options) {
   });
 }
 
+async function tryMetaModelApi(options) {
+  const apiKey = env('MODEL_API_KEY', '');
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'Chưa cấu hình MODEL_API_KEY' };
+  }
+  const guardReason = checkPaidCostGuard();
+  if (guardReason) {
+    return { ok: false, skipped: true, reason: guardReason };
+  }
+  const result = await callOpenAICompatible({
+    base: metaApiBase(),
+    apiKey,
+    tier: options.tier || 3,
+    provider: 'meta-model-api',
+    payload: options.payload,
+    stream: options.stream,
+    signal: options.signal
+  });
+  if (!result.ok && result.status === 402) {
+    paidGuardState.blockedUntil = Date.now() + paidCooldownMs();
+    paidGuardState.blockReason = 'HTTP 402 billing/quota';
+  }
+  return result;
+}
+
 module.exports = {
   buildPayload,
   isReasoningModel,
+  recordPaidTokens,
+  resetPaidCostGuard,
   resolveGroqModel,
   resolveMuseModel,
   tryGroq,

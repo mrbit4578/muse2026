@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 
-const { tryMetaModelApi, buildPayload } = require('../api/lib/upstreams');
+const { tryMetaModelApi, buildPayload, resetPaidCostGuard } = require('../api/lib/upstreams');
 const { chatWithMuse, resetSessionCache, MuseGatewayError } = require('../api/lib/muse-gateway');
 const { bridgeCommand } = require('../api/lib/muse-auth-bridge');
 const chatHandler = require('../api/v1/chat/completions');
@@ -637,8 +637,9 @@ test('8. [Tier1 Playground Bug] Muse canned error reply ("Sorry, I ran into a pr
 
         await chatHandler(req1, res1);
         assert.equal(code1, 200);
-        assert.equal(body1.router.tier, 2,
-          `Router treated Muse failure text as Tier 1 success instead of falling back to Tier 2! Got content: "${body1.choices?.[0]?.message?.content}"`);
+        assert.equal(body1.router.tier, 3,
+          `Router treated Muse failure text as Tier 1 success instead of falling back to Meta API! Got content: "${body1.choices?.[0]?.message?.content}"`);
+        assert.equal(body1.router.provider, 'meta-model-api');
         assert.equal(body1.choices[0].message.content, 'TIER2_CLEAN_FALLBACK_ANSWER');
 
         // Case 8b: Muse returns status="failed"
@@ -667,7 +668,8 @@ test('8. [Tier1 Playground Bug] Muse canned error reply ("Sorry, I ran into a pr
 
         await chatHandler(req2, res2);
         assert.equal(code2, 200);
-        assert.equal(body2.router.tier, 2, 'Router must reject status="failed" in Tier 1 and fall back to Tier 2');
+        assert.equal(body2.router.tier, 3, 'Router must reject status="failed" in Tier 1 and fall back to Meta API');
+        assert.equal(body2.router.provider, 'meta-model-api');
         assert.match(body2.router.attempts[0].reason, /trạng thái lỗi \(failed\)/);
         assert.equal(body2.choices[0].message.content, 'TIER2_CLEAN_FALLBACK_ANSWER');
       } finally {
@@ -771,5 +773,128 @@ test('10. [Tier1 Fast-Fail & Bridge Spaces] aborts polling immediately when chat
     });
   } finally {
     await gateway.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 11. Free-First + Paid Meta Cost Guard (MUSE_ALLOW_PAID_FALLBACK, HTTP 402 circuit breaker, daily budget)
+// ---------------------------------------------------------------------------
+test('11. [Cost Guard] MUSE_ALLOW_PAID_FALLBACK=false, HTTP 402 circuit breaker, and daily token budget block paid Meta API calls', async () => {
+  const sockets = new Set();
+  let metaHits = 0;
+  let metaMode = '402_billing';
+
+  const metaServer = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => {
+      metaHits += 1;
+      if (metaMode === '402_billing') {
+        res.writeHead(402, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'billing_not_configured' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-paid-budget',
+        object: 'chat.completion',
+        created: 1,
+        model: 'muse-spark-1.3',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'PAID_OK' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 60, completion_tokens: 40, total_tokens: 100 }
+      }));
+    });
+  });
+  metaServer.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  const metaPort = await listenServer(metaServer);
+
+  const callChat = async () => {
+    const req = Object.assign(new EventEmitter(), {
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: { authorization: 'Bearer sk-muse-cost-guard-key' },
+      body: {
+        model: 'muse-spark-1.3',
+        tools: [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object' } } }],
+        messages: [{ role: 'user', content: 'check cost guard' }]
+      }
+    });
+    let statusCode = 200;
+    let body = null;
+    const res = Object.assign(new EventEmitter(), {
+      setHeader() {},
+      status(c) { statusCode = c; return this; },
+      json(d) { body = d; return this; },
+      end() { return this; }
+    });
+    await chatHandler(req, res);
+    return { statusCode, body };
+  };
+
+  try {
+    // 11a. MUSE_ALLOW_PAID_FALLBACK=false skips Meta API without making any HTTP request
+    await withEnv({
+      META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
+      MODEL_API_KEY: 'test-meta-cost-key',
+      GROQ_API_KEY: '',
+      MUSE_ROUTER_API_KEYS: 'sk-muse-cost-guard-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'false'
+    }, async () => {
+      resetPaidCostGuard();
+      metaHits = 0;
+      const r = await callChat();
+      assert.equal(r.statusCode, 503);
+      assert.equal(metaHits, 0, 'MUSE_ALLOW_PAID_FALLBACK=false must prevent any Meta API HTTP call');
+      assert.match(r.body.error.attempts[2].reason, /MUSE_ALLOW_PAID_FALLBACK=false/);
+    });
+
+    // 11b. HTTP 402 billing_not_configured trips circuit breaker so 2nd call skips Meta API immediately
+    await withEnv({
+      META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
+      MODEL_API_KEY: 'test-meta-cost-key',
+      GROQ_API_KEY: '',
+      MUSE_ROUTER_API_KEYS: 'sk-muse-cost-guard-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
+      MUSE_PAID_COOLDOWN_MS: '60000'
+    }, async () => {
+      resetPaidCostGuard();
+      metaMode = '402_billing';
+      metaHits = 0;
+
+      const r1 = await callChat();
+      assert.equal(r1.statusCode, 502);
+      assert.equal(metaHits, 1, 'HTTP 402 must not be retried');
+
+      const r2 = await callChat();
+      assert.equal(r2.statusCode, 503);
+      assert.equal(metaHits, 1, 'Circuit breaker must skip Meta API on subsequent calls after 402');
+      assert.match(r2.body.error.attempts[2].reason, /ngắt mạch/);
+    });
+
+    // 11c. MUSE_PAID_DAILY_TOKEN_BUDGET caps daily token usage on Meta API
+    await withEnv({
+      META_API_BASE_URL: `http://127.0.0.1:${metaPort}/v1`,
+      MODEL_API_KEY: 'test-meta-cost-key',
+      GROQ_API_KEY: '',
+      MUSE_ROUTER_API_KEYS: 'sk-muse-cost-guard-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
+      MUSE_PAID_DAILY_TOKEN_BUDGET: '100'
+    }, async () => {
+      resetPaidCostGuard();
+      metaMode = '200_ok';
+      metaHits = 0;
+
+      const r1 = await callChat();
+      assert.equal(r1.statusCode, 200);
+      assert.equal(r1.body.router.provider, 'meta-model-api');
+      assert.equal(metaHits, 1);
+
+      const r2 = await callChat();
+      assert.equal(r2.statusCode, 503);
+      assert.equal(metaHits, 1, 'Daily token budget (100) must block further paid Meta API calls');
+      assert.match(r2.body.error.attempts[2].reason, /ngân sách ngày/);
+    });
+  } finally {
+    resetPaidCostGuard();
+    await closeServer(metaServer, sockets);
   }
 });

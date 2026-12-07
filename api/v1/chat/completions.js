@@ -1,9 +1,13 @@
 // API Handler: OpenAI Compatible /v1/chat/completions (Stream & Non-Stream)
-// Router with a 3-tier upstream fallback (Muse session relay -> Meta Model API -> free provider).
+// Router with a 3-tier Free-First fallback:
+//   Tier 1: Muse session relay (FREE, text-only)
+//   Tier 2: Free OpenAI-compatible provider such as Groq (FREE, supports tool_calls)
+//   Tier 3: Meta Model API (PAID fallback with cost guard & 402 circuit breaker).
 // There is no canned/guest answer: when every tier fails the request fails with the per-tier reasons.
 const crypto = require('crypto');
 const {
   buildPayload,
+  recordPaidTokens,
   resolveGroqModel,
   resolveMuseModel,
   tryGroq,
@@ -473,14 +477,14 @@ module.exports = async function handler(req, res) {
   const completionId = `chatcmpl-${crypto.randomBytes(12).toString('hex')}`;
   const clientConn = attachClientAbort(req, res);
 
-  // 4. Tier chain. A tier only runs when the previous one failed or was skipped.
+  // 4. Free-first tier chain. A tier only runs when the previous one failed or was skipped.
   const tiers = [
     {
       tier: 1,
       provider: 'muse-gateway',
       run: () => wantsTools
         // The session gateway only returns { text }, so it cannot carry tool_calls.
-        ? Promise.resolve({ ok: false, skipped: true, reason: 'Muse Gateway không có hợp đồng tool_calls; request có tools đi thẳng tầng 2' })
+        ? Promise.resolve({ ok: false, skipped: true, reason: 'Muse Gateway không có hợp đồng tool_calls; request có tools đi thẳng tầng free tiếp theo' })
         : tryMuseGateway({
           account,
           messages: prunedMessages,
@@ -492,13 +496,13 @@ module.exports = async function handler(req, res) {
     },
     {
       tier: 2,
-      provider: 'meta-model-api',
-      run: () => tryMetaModelApi({ payload: metaPayload, stream, signal: clientConn.signal })
+      provider: 'groq-free',
+      run: () => tryGroq({ tier: 2, payload: groqPayload, stream, signal: clientConn.signal })
     },
     {
       tier: 3,
-      provider: 'groq-free',
-      run: () => tryGroq({ payload: groqPayload, stream, signal: clientConn.signal })
+      provider: 'meta-model-api',
+      run: () => tryMetaModelApi({ tier: 3, payload: metaPayload, stream, signal: clientConn.signal })
     }
   ];
 
@@ -589,6 +593,10 @@ module.exports = async function handler(req, res) {
         return;
       }
 
+      if (winner.provider === 'meta-model-api') {
+        recordPaidTokens(promptTokens);
+      }
+
       try {
         return await pipeUpstream(winner.stream, res, {
           signal: clientConn.signal,
@@ -627,6 +635,9 @@ module.exports = async function handler(req, res) {
   }
 
   recordUsage(account, usage.completion_tokens);
+  if (winner.provider === 'meta-model-api') {
+    recordPaidTokens(usage.total_tokens);
+  }
 
     return res.status(200).json({
       id: completionId,
