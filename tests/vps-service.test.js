@@ -112,7 +112,7 @@ async function syncAccount(base) {
     cookieString: 'hatch_sess=vps-session-cookie',
     plan: 'Pro',
     quota: { total: 1000, used: 0, remaining: 1000 }
-  });
+  }, { Authorization: `Bearer ${ACCOUNT_KEY}` });
   assert.equal(res.status, 200, 'account sync must succeed');
 }
 
@@ -252,5 +252,36 @@ test('5. the standalone service listens on 3210 when PORT is not set', async (t)
     assert.equal(res.status, 200);
   } finally {
     await stopServer(child);
+  }
+});
+
+test('4. DELETE with the owner Bearer and a JSON body removes the account', async (t) => {
+  const port = await freePort();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-vps-delete-'));
+  const server = await startServer({ port, dataDir });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const sync = await postJson(`${base}/api/accounts`, {
+      action: 'sync',
+      id: 'acc_del_1',
+      email: ACCOUNT_EMAIL,
+      apiKey: ACCOUNT_KEY
+    }, { Authorization: `Bearer ${ACCOUNT_KEY}` });
+    assert.equal(sync.status, 200);
+
+    const del = await fetch(`${base}/api/accounts`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ACCOUNT_KEY}` },
+      body: JSON.stringify({ id: 'acc_del_1' })
+    });
+    assert.equal(del.status, 200);
+    assert.equal((await del.json()).success, true, 'DELETE body must be parsed over HTTP');
+
+    // The deleted key is no longer in the pool, so an authenticated read is now
+    // a 401; the anonymous masked view shows an empty pool.
+    const pool = await (await fetch(`${base}/api/accounts`)).json();
+    assert.equal(pool.count, 0);
+  } finally {
+    await stopServer(server);
   }
 });

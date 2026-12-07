@@ -42,6 +42,10 @@ function findAccountByKey(token) {
   return null;
 }
 
+function sendUnauthorized(res, message) {
+  return res.status(401).json({ success: false, error: message, code: 'UNAUTHORIZED' });
+}
+
 // Public view of a pool record. `requesterKey` is the verified bearer key of
 // the caller (empty when unauthenticated): only the record it belongs to is
 // returned in full.
@@ -244,17 +248,23 @@ module.exports = async function handler(req, res) {
   }
 
   // Resolve the caller's own key once: a header that is present but invalid is
-  // rejected, a missing header means "masked view only".
+  // rejected, a missing header means "masked view only". The exception is a
+  // sync write: its branch below requires Bearer === body apiKey, which lets a
+  // brand-new account register its key before the pool knows it.
   const auth = readBearerToken(req);
   const requesterAccount = auth.provided ? findAccountByKey(auth.token) : null;
-  if (auth.provided && !requesterAccount) {
+  const isSyncWrite = req.method === 'POST' &&
+    ['sync', 'add', 'update_cookie'].includes(req.body?.action);
+  if (auth.provided && !requesterAccount && !isSyncWrite) {
     return res.status(401).json({
       success: false,
       error: 'API key không hợp lệ hoặc không tồn tại',
       code: 'UNAUTHORIZED'
     });
   }
-  const requesterKey = requesterAccount ? requesterAccount.apiKey : '';
+  const requesterKey = requesterAccount
+    ? requesterAccount.apiKey
+    : (auth.provided && isSyncWrite ? auth.token : '');
 
   // Persist the pool after any mutating response (sync, check, delete).
   if (req.method === 'POST' || req.method === 'DELETE') {
@@ -394,6 +404,17 @@ module.exports = async function handler(req, res) {
     // B. Sync / Add / Update Account from Client Store
     if (action === 'sync' || action === 'add' || action === 'update_cookie') {
       const { id, email, apiKey, cookies, cookieString, plan, quota } = body;
+
+      // Writes are owner-only: the caller must present the same key it is
+      // writing about. This blocks blind inserts and overwriting someone
+      // else's record by id/email.
+      if (!requesterKey) {
+        return sendUnauthorized(res, 'Cần Authorization: Bearer <apiKey> để ghi vào Account Pool');
+      }
+      if (!apiKey || apiKey !== requesterKey) {
+        return sendUnauthorized(res, 'API key trong body không khớp với Authorization Bearer');
+      }
+
       const cleanEmail = (email || 'user@muse.ai').trim().toLowerCase();
 
       let existing = null;
@@ -402,6 +423,12 @@ module.exports = async function handler(req, res) {
           existing = acc;
           break;
         }
+      }
+
+      // A record found by id/email must belong to the caller: presenting your
+      // own key is not enough to overwrite another account's cookies.
+      if (existing && existing.apiKey !== requesterKey) {
+        return sendUnauthorized(res, 'API key không khớp tài khoản cần cập nhật');
       }
 
       // The dashboard only knows a masked email for accounts it did not create
@@ -413,6 +440,12 @@ module.exports = async function handler(req, res) {
       const isMeta = resolvedEmail.startsWith('meta_');
       const accId = isMeta ? deterministicId : (existing?.id || id || deterministicId);
       const accKey = isMeta ? deterministicKey : (existing?.apiKey || apiKey || deterministicKey);
+
+      // Creating under a different identity is not allowed: the record being
+      // written must be the one this key belongs to.
+      if (accKey !== requesterKey) {
+        return sendUnauthorized(res, 'API key không khớp tài khoản cần ghi');
+      }
 
       const mergedCookies = cookies || existing?.cookies || {};
       const liveVerified = Boolean(mergedCookies.hatch_sess) || Boolean(existing?.liveVerified);
@@ -448,25 +481,39 @@ module.exports = async function handler(req, res) {
     return res.status(400).json({ success: false, error: 'Hành động (action) không hợp lệ' });
   }
 
-  // 3. DELETE: Remove account from pool
+  // 3. DELETE: Remove account from pool. Only the owner of the key may delete:
+  // the Bearer token must be the apiKey of the account being removed.
   if (req.method === 'DELETE') {
+    if (!requesterKey) {
+      return sendUnauthorized(res, 'Cần Authorization: Bearer <apiKey> của tài khoản cần xóa');
+    }
+
     const id = req.body?.id || req.query?.id;
     const apiKey = req.body?.apiKey || req.query?.apiKey;
     const email = (req.body?.email || req.query?.email || '').trim().toLowerCase();
 
-    let deleted = false;
-    for (const [key, acc] of global.__MUSE_ACCOUNTS.entries()) {
+    let target = null;
+    for (const acc of global.__MUSE_ACCOUNTS.values()) {
       if ((id && acc.id === id) ||
-          (apiKey && (acc.apiKey === apiKey || key === apiKey)) ||
+          (apiKey && acc.apiKey === apiKey) ||
           (email && acc.email === email)) {
-        global.__MUSE_ACCOUNTS.delete(key);
-        if (acc.apiKey) global.__MUSE_ACCOUNTS.delete(acc.apiKey);
-        if (acc.id) global.__MUSE_ACCOUNTS.delete(acc.id);
-        deleted = true;
+        target = acc;
         break;
       }
     }
-    return res.status(200).json({ success: deleted, message: deleted ? 'Đã xóa tài khoản' : 'Không tìm thấy tài khoản' });
+
+    if (!target) {
+      return res.status(200).json({ success: false, message: 'Không tìm thấy tài khoản' });
+    }
+
+    if (target.apiKey !== requesterKey) {
+      return sendUnauthorized(res, 'API key không khớp tài khoản cần xóa');
+    }
+
+    for (const [key, acc] of global.__MUSE_ACCOUNTS.entries()) {
+      if (acc === target) global.__MUSE_ACCOUNTS.delete(key);
+    }
+    return res.status(200).json({ success: true, message: 'Đã xóa tài khoản' });
   }
 
   return res.status(405).json({ error: 'Method not allowed' });

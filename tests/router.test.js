@@ -249,7 +249,7 @@ before(async () => {
     cookies: { hatch_sess: 'router-test-session' },
     cookieString: 'hatch_sess=router-test-session',
     plan: 'Pro'
-  });
+  }, { Authorization: `Bearer ${ACCOUNT_KEY}` });
   assert.equal(res.status, 200, 'account sync must succeed');
 });
 
