@@ -230,6 +230,7 @@ before(async () => {
       MUSE_GATEWAY_REQUEST_TIMEOUT_MS: '3000',
       META_API_BASE_URL: `${mockBase}/meta/v1`,
       MODEL_API_KEY: 'test-model-api-key',
+      MUSE_ALLOW_PAID_FALLBACK: 'true',
       GROQ_API_BASE_URL: `${mockBase}/groq/openai/v1`,
       GROQ_API_KEY: 'test-groq-key',
       GROQ_MODEL: 'test-groq-model',
