@@ -209,7 +209,8 @@ async function runTests() {
       assert.strictEqual(sentBody.temperature, 0.1);
       assert.strictEqual(sentBody.top_p, 0.1);
       assert.strictEqual(sentBody.model, 'muse-spark-1.1');
-      assert.strictEqual(resData.body.router.tier, 2);
+      assert.strictEqual(resData.body.router.tier, 3);
+      assert.strictEqual(resData.body.router.provider, 'meta-model-api');
       assert.strictEqual(resData.body.usage.total_tokens, 14);
       assert(routerAccount.quota.remaining < 1000000, 'quota must be decremented');
     } finally {

@@ -295,12 +295,14 @@ test('3. tier 1 answers through the saved Muse session', async () => {
   assert.equal(body.choices[0].message.content, 'MUSE_MOCK_ANSWER: Xin chào');
 });
 
-test('4. tier 1 failure falls back to Meta Model API with real arithmetic text', async () => {
+test('4. tier 1 failure falls back to Groq free tier first with real arithmetic text', async () => {
   state.failGateway = true;
   const res = await chat({ model: 'muse-spark-1.1', messages: [{ role: 'user', content: '2+2 bằng mấy?' }] }, ACCOUNT_KEY);
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.router.tier, 2);
+  assert.equal(body.router.provider, 'groq-free');
+  assert.equal(state.metaCalls, 0, 'paid Meta API must not be called when free tier succeeds');
   assert.equal(body.choices[0].message.content, '4');
   assert.equal(body.router.attempts[0].tier, 1);
   assert.match(body.router.attempts[0].reason, /WebSocket/);
@@ -313,7 +315,7 @@ test('5. the answer follows the question (3+3 -> 6)', async () => {
   assert.equal(body.choices[0].message.content, '6');
 });
 
-test('6. a tools request bypasses the gateway and returns OpenAI tool_calls', async () => {
+test('6. a tools request bypasses the gateway, tries Groq free first, and returns OpenAI tool_calls', async () => {
   const res = await chat({
     model: 'muse-spark-1.3',
     messages: [{ role: 'user', content: 'Đọc file README.md' }],
@@ -330,15 +332,17 @@ test('6. a tools request bypasses the gateway and returns OpenAI tool_calls', as
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(state.gatewayCalls, 0, 'tools must not be sent to the text-only gateway');
-  assert.equal(state.metaCalls, 1);
+  assert.equal(state.groqCalls, 1, 'free Groq tier must be tried before paid Meta API');
+  assert.equal(state.metaCalls, 0, 'paid Meta API must not be called when Groq succeeds');
   assert.equal(body.router.tier, 2);
+  assert.equal(body.router.provider, 'groq-free');
   assert.equal(body.choices[0].finish_reason, 'tool_calls');
   const call = body.choices[0].message.tool_calls[0];
   assert.equal(call.type, 'function');
   assert.equal(call.function.name, 'read_file');
   assert.equal(JSON.parse(call.function.arguments).path, 'README.md');
-  assert.equal(state.lastMetaBody.tool_choice, 'auto');
-  assert.equal(state.lastMetaBody.tools[0].function.name, 'read_file');
+  assert.equal(state.lastGroqBody.tool_choice, 'auto');
+  assert.equal(state.lastGroqBody.tools[0].function.name, 'read_file');
 });
 
 test('7. streaming a tools request emits SSE tool_calls deltas', async () => {
@@ -370,18 +374,18 @@ test('8. streaming a normal request pipes upstream content chunks', async () => 
     .map(event => event.choices?.[0]?.delta?.content)
     .filter(Boolean);
   assert.ok(contentChunks.length >= 2, `expected at least 2 content chunks, got ${contentChunks.length}`);
-  assert.equal(contentChunks.join(''), 'UPSTREAM_ECHO(muse-spark-1.1): ping');
+  assert.equal(contentChunks.join(''), 'UPSTREAM_ECHO(test-groq-model): ping');
 });
 
-test('9. both paid tiers failing falls back to the free provider', async () => {
+test('9. free tiers failing falls back to paid Meta Model API', async () => {
   state.failGateway = true;
-  state.failMeta = true;
+  state.failGroq = true;
   const res = await chat({ model: 'muse-spark-1.1', messages: [{ role: 'user', content: 'ping' }] }, ACCOUNT_KEY);
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.router.tier, 3);
-  assert.equal(body.router.provider, 'groq-free');
-  assert.equal(state.lastGroqBody.model, 'test-groq-model');
+  assert.equal(body.router.provider, 'meta-model-api');
+  assert.equal(state.lastMetaBody.model, 'muse-spark-1.1');
   assert.match(body.choices[0].message.content, /UPSTREAM_ECHO/);
 });
 
@@ -396,6 +400,7 @@ test('10. every tier failing returns 502 with per-tier reasons and no invented a
   assert.equal(body.choices, undefined);
   assert.equal(body.error.attempts.length, 3);
   assert.deepEqual(body.error.attempts.map(a => a.tier), [1, 2, 3]);
+  assert.deepEqual(body.error.attempts.map(a => a.provider), ['muse-gateway', 'groq-free', 'meta-model-api']);
 });
 
 test('11. an environment key authenticates after a cold start (empty account pool)', async () => {
@@ -404,10 +409,12 @@ test('11. an environment key authenticates after a cold start (empty account poo
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.router.tier, 2);
+  assert.equal(body.router.provider, 'groq-free');
 });
 
 test('12. reasoning-model parameters rejected by Meta are stripped before forwarding', async () => {
   state.failGateway = true;
+  state.failGroq = true;
   const res = await chat({
     model: 'muse-spark-1.3',
     stop: ['\n\n'],
@@ -425,6 +432,7 @@ test('12. reasoning-model parameters rejected by Meta are stripped before forwar
 
 test('13. a persona sends its system prompt and coding temperature to the upstream', async () => {
   state.failGateway = true;
+  state.failGroq = true;
   const res = await chat({ model: 'muse-coder', messages: [{ role: 'user', content: 'Viết hàm cộng' }] }, ACCOUNT_KEY);
   assert.equal(res.status, 200);
   assert.equal(state.lastMetaBody.messages[0].role, 'system');
