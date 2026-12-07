@@ -6,6 +6,100 @@ const { hydrate, persistQuietly } = require('./lib/account-store');
 hydrate();
 
 // ----------------------------------------------------
+// 🔐 ACCOUNT EXPOSURE GUARD
+// GET /api/accounts is reachable without a session, so it only ever returns
+// masked emails and masked keys. The full apiKey (and email) of an account is
+// returned only when the request carries that account's own key as
+// `Authorization: Bearer <apiKey>`.
+// ----------------------------------------------------
+const API_KEY_PREFIX = 'sk-muse-';
+
+function maskApiKey(apiKey) {
+  if (!apiKey) return '';
+  const prefix = apiKey.startsWith(API_KEY_PREFIX) ? API_KEY_PREFIX : '';
+  return prefix + apiKey.slice(prefix.length, prefix.length + 8) + '...';
+}
+
+function maskEmail(email) {
+  const value = String(email || '');
+  const at = value.indexOf('@');
+  if (at <= 0) return value ? '***' : '';
+  return value.slice(0, 2) + '***' + value.slice(at);
+}
+
+function readBearerToken(req) {
+  const header = req.headers && (req.headers.authorization || req.headers.Authorization);
+  if (!header) return { provided: false, token: '' };
+  const match = /^Bearer\s+(\S+)\s*$/i.exec(String(header));
+  return { provided: true, token: match ? match[1] : '' };
+}
+
+function findAccountByKey(token) {
+  if (!token) return null;
+  for (const acc of global.__MUSE_ACCOUNTS.values()) {
+    if (acc && typeof acc.apiKey === 'string' && acc.apiKey === token) return acc;
+  }
+  return null;
+}
+
+// Public view of a pool record. `requesterKey` is the verified bearer key of
+// the caller (empty when unauthenticated): only the record it belongs to is
+// returned in full.
+function publicAccount(acc, requesterKey) {
+  const isSelf = Boolean(requesterKey) && acc.apiKey === requesterKey;
+  const view = {
+    id: acc.id,
+    email: isSelf ? acc.email : maskEmail(acc.email),
+    apiKeyPreview: maskApiKey(acc.apiKey),
+    plan: acc.plan || 'Pro / Unlimited',
+    status: acc.status || 'Sẵn sàng',
+    quota: acc.quota || { total: 1000000, used: 0, remaining: 1000000 },
+    createdAt: acc.createdAt,
+    lastActive: acc.lastActive,
+    lastChecked: acc.lastChecked || null,
+    latencyMs: acc.latencyMs || null,
+    connected: acc.connected !== false,
+    liveVerified: Boolean(acc.liveVerified),
+    missingTokens: acc.missingTokens || [],
+    vmState: acc.vmState || 'STANDBY',
+    masked: !isSelf
+  };
+  if (isSelf) view.apiKey = acc.apiKey;
+  return view;
+}
+
+// Same guard for the POST check results (a public POST could otherwise be used
+// to read every key that GET now hides).
+function sanitizeCheckResult(result, requesterKey) {
+  if (!result) return result;
+  const isSelf = Boolean(requesterKey) && result.apiKey === requesterKey;
+  const view = { ...result, email: isSelf ? result.email : maskEmail(result.email), apiKeyPreview: maskApiKey(result.apiKey), masked: !isSelf };
+  if (isSelf) view.apiKey = result.apiKey;
+  else delete view.apiKey;
+  return view;
+}
+
+// CORS: allowlist via MUSE_ALLOWED_ORIGINS (comma separated). When it is not
+// configured we keep the previous `*` so the dashboard on another origin keeps
+// working; the key guard above is what protects the data, CORS is not a
+// security boundary for non-browser clients.
+function applyCors(req, res) {
+  const origin = req.headers && (req.headers.origin || req.headers.Origin);
+  const configured = String(process.env.MUSE_ALLOWED_ORIGINS || '')
+    .split(',').map(item => item.trim()).filter(Boolean);
+  if (configured.length) {
+    res.setHeader('Vary', 'Origin');
+    if (origin && configured.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+    }
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-muse-token, x-account-id');
+}
+
+// ----------------------------------------------------
 // ⚡ LIVE ACCOUNT VERIFICATION ENGINE
 // ----------------------------------------------------
 async function verifyAccountLive(acc) {
@@ -143,13 +237,24 @@ async function verifyAccountLive(acc) {
 }
 
 module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-muse-token, x-account-id');
+  applyCors(req, res);
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
+
+  // Resolve the caller's own key once: a header that is present but invalid is
+  // rejected, a missing header means "masked view only".
+  const auth = readBearerToken(req);
+  const requesterAccount = auth.provided ? findAccountByKey(auth.token) : null;
+  if (auth.provided && !requesterAccount) {
+    return res.status(401).json({
+      success: false,
+      error: 'API key không hợp lệ hoặc không tồn tại',
+      code: 'UNAUTHORIZED'
+    });
+  }
+  const requesterKey = requesterAccount ? requesterAccount.apiKey : '';
 
   // Persist the pool after any mutating response (sync, check, delete).
   if (req.method === 'POST' || req.method === 'DELETE') {
@@ -168,26 +273,15 @@ module.exports = async function handler(req, res) {
       const dedupKey = (acc.email || acc.id || acc.apiKey || '').toLowerCase().trim();
       if (dedupKey && !seen.has(dedupKey)) {
         seen.add(dedupKey);
-        list.push({
-          id: acc.id,
-          email: acc.email,
-          apiKeyPreview: acc.apiKey ? `${acc.apiKey.slice(0, 10)}...${acc.apiKey.slice(-4)}` : '',
-          apiKey: acc.apiKey,
-          plan: acc.plan || 'Pro / Unlimited',
-          status: acc.status || 'Sẵn sàng',
-          quota: acc.quota || { total: 1000000, used: 0, remaining: 1000000 },
-          createdAt: acc.createdAt,
-          lastActive: acc.lastActive,
-          lastChecked: acc.lastChecked || null,
-          latencyMs: acc.latencyMs || null,
-          connected: acc.connected !== false,
-          liveVerified: Boolean(acc.liveVerified),
-          missingTokens: acc.missingTokens || [],
-          vmState: acc.vmState || 'STANDBY'
-        });
+        list.push(publicAccount(acc, requesterKey));
       }
     }
-    return res.status(200).json({ success: true, count: list.length, accounts: list });
+    return res.status(200).json({
+      success: true,
+      authenticated: Boolean(requesterKey),
+      count: list.length,
+      accounts: list
+    });
   }
 
   // 2. POST: Live Account Check or Sync
@@ -237,7 +331,7 @@ module.exports = async function handler(req, res) {
         return res.status(200).json({
           success: true,
           mode: 'single',
-          account: result,
+          account: sanitizeCheckResult(result, requesterKey),
           message: `Kiểm tra hoàn tất: ${result.isLive ? '🟢 Tài khoản Live' : '🔴 ' + result.statusText} (${result.statusText})`
         });
 
@@ -291,7 +385,7 @@ module.exports = async function handler(req, res) {
           mode: 'all',
           total: results.length,
           liveCount: liveCount,
-          results: results,
+          results: results.map(result => sanitizeCheckResult(result, requesterKey)),
           message: `Đã kiểm tra xong ${results.length} tài khoản: ${liveCount} Live 🟢, ${results.length - liveCount} cảnh báo 🔴`
         });
       }
@@ -310,10 +404,13 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      const emailHash = crypto.createHash('sha256').update('muse_deterministic_salt_v2_' + cleanEmail).digest('hex').slice(0, 36);
+      // The dashboard only knows a masked email for accounts it did not create
+      // in this browser; keep the real one from the pool in that case.
+      const resolvedEmail = (existing && (!email || String(email).includes('***'))) ? existing.email : cleanEmail;
+      const emailHash = crypto.createHash('sha256').update('muse_deterministic_salt_v2_' + resolvedEmail).digest('hex').slice(0, 36);
       const deterministicKey = 'sk-muse-' + emailHash;
       const deterministicId = 'acc_' + emailHash.slice(0, 10);
-      const isMeta = cleanEmail.startsWith('meta_');
+      const isMeta = resolvedEmail.startsWith('meta_');
       const accId = isMeta ? deterministicId : (existing?.id || id || deterministicId);
       const accKey = isMeta ? deterministicKey : (existing?.apiKey || apiKey || deterministicKey);
 
@@ -322,7 +419,7 @@ module.exports = async function handler(req, res) {
 
       const accRecord = {
         id: accId,
-        email: cleanEmail,
+        email: resolvedEmail,
         apiKey: accKey,
         cookies: mergedCookies,
         cookieString: cookieString || existing?.cookieString || '',
@@ -342,7 +439,9 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({
         success: true,
         message: action === 'update_cookie' ? 'Đã cập nhật Cookie thành công' : 'Đã lưu tài khoản vào Account Pool',
-        account: accRecord
+        // The write echo is public too: never hand a key back to a caller that
+        // cannot prove it owns that account.
+        account: publicAccount(accRecord, requesterKey)
       });
     }
 

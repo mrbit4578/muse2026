@@ -193,7 +193,9 @@ test('3. accounts, cookies and quota survive a SIGTERM restart', async () => {
 
   const second = await startServer({ port, dataDir });
   try {
-    const pool = await (await fetch(`${base}/api/accounts`)).json();
+    const pool = await (await fetch(`${base}/api/accounts`, {
+      headers: { Authorization: `Bearer ${ACCOUNT_KEY}` }
+    })).json();
     const restored = pool.accounts.find(account => account.email === ACCOUNT_EMAIL);
     assert.ok(restored, 'account must be restored after restart');
     assert.equal(restored.apiKey, ACCOUNT_KEY);

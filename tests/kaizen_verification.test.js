@@ -367,7 +367,10 @@ async function runTests() {
     await accountsHandler(syncReq, syncRes);
     assert.strictEqual(syncData.statusCode, 200);
     assert.strictEqual(syncData.body.success, true);
-    assert.strictEqual(syncData.body.account.email, 'pilot@muse.ai');
+    // The sync echo is public: it must not repeat a full email or key back.
+    assert.strictEqual(syncData.body.account.email, 'pi***@muse.ai');
+    assert.strictEqual(syncData.body.account.masked, true);
+    assert.strictEqual(syncData.body.account.apiKey, undefined);
 
     // List
     const { req: listReq, res: listRes, resData: listData } = mockReqRes({ method: 'GET' });
@@ -483,8 +486,16 @@ async function runTests() {
       }
     });
     await accountsHandler(syncRun.req, syncRun.res);
-    const syncKey = syncRun.resData.body.account.apiKey;
-    assert.strictEqual(key1, syncKey, 'Accounts sync key must match extract-session key!');
+    assert.strictEqual(syncRun.resData.body.account.masked, true, 'sync echo must be masked without auth');
+    const poolRun = mockReqRes({
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key1}` }
+    });
+    await accountsHandler(poolRun.req, poolRun.res);
+    const owned = poolRun.resData.body.accounts.find(account => account.apiKey === key1);
+    assert(owned, 'the bearer key must get its own account in full');
+    assert.strictEqual(owned.email, 'meta_1401136416407282@muse.ai');
+    assert.strictEqual(key1, owned.apiKey, 'Accounts sync key must match extract-session key!');
   });
 
   // TEST 18: Android Mobile Extraction Compatibility

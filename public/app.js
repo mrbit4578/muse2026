@@ -468,9 +468,18 @@ async function loadAccountsList() {
   const totalAccEl = document.getElementById('totalAccCount');
   const liveAccEl = document.getElementById('liveAccCount');
 
+  // GET /api/accounts only returns masked data unless we prove we own a key:
+  // send the active key so its own row comes back in full.
+  const isMaskedEmail = (e) => typeof e === 'string' && e.includes('***');
+  const getDedupeKey = (a) => (a.id || a.apiKey || a.email || '').toString().toLowerCase().trim();
+
   let serverAccounts = [];
   try {
-    const res = await fetch('/api/accounts');
+    const fetchPool = (withAuth) => fetch('/api/accounts', withAuth && currentApiKey
+      ? { headers: { Authorization: `Bearer ${currentApiKey}` } }
+      : undefined);
+    let res = await fetchPool(true);
+    if (res.status === 401) res = await fetchPool(false); // key cũ/không hợp lệ: vẫn xem được bản che
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.accounts)) {
@@ -481,10 +490,10 @@ async function loadAccountsList() {
     console.warn('Cannot load accounts from backend:', e);
   }
 
-  // Merge with localStorage accounts with strict deduplication
+  // Merge with localStorage accounts with strict deduplication. A masked
+  // server record must never overwrite the full email/key we already hold.
   const localList = getLocalAccounts();
   const mergedMap = new Map();
-  const getDedupeKey = (a) => (a.email ? a.email.toLowerCase().trim() : (a.apiKey || a.id || ''));
 
   for (const acc of localList) {
     const key = getDedupeKey(acc);
@@ -492,11 +501,21 @@ async function loadAccountsList() {
   }
 
   for (const acc of serverAccounts) {
-    const key = getDedupeKey(acc);
-    if (key) {
-      const prev = mergedMap.get(key) || {};
-      mergedMap.set(key, { ...prev, ...acc });
+    let matchKey = '';
+    for (const [k, v] of mergedMap) {
+      if ((acc.id && v.id === acc.id) ||
+          (acc.apiKey && v.apiKey === acc.apiKey) ||
+          (!isMaskedEmail(acc.email) && acc.email && v.email && String(v.email).toLowerCase().trim() === String(acc.email).toLowerCase().trim())) {
+        matchKey = k;
+        break;
+      }
     }
+    const prev = matchKey ? mergedMap.get(matchKey) : {};
+    const merged = { ...prev, ...acc };
+    if (isMaskedEmail(acc.email) && prev.email) merged.email = prev.email;
+    if (!acc.apiKey && prev.apiKey) merged.apiKey = prev.apiKey;
+    const key = matchKey || getDedupeKey(merged);
+    if (key) mergedMap.set(key, merged);
   }
 
   const allAccounts = Array.from(mergedMap.values());
@@ -515,20 +534,22 @@ async function loadAccountsList() {
   // Background sync any missing accounts to serverless backend
   if (serverAccounts.length < allAccounts.length) {
     for (const acc of allAccounts) {
+      if (isMaskedEmail(acc.email) || !acc.apiKey) continue; // never push a masked placeholder back to the pool
       const k = getDedupeKey(acc);
-      if (!serverAccounts.some(s => getDedupeKey(s) === k)) {
+      if (!serverAccounts.some(s => getDedupeKey(s) === k || (s.id && s.id === acc.id))) {
         fetch('/api/accounts', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(acc.apiKey ? { Authorization: `Bearer ${acc.apiKey}` } : {}) },
           body: JSON.stringify({ action: 'sync', ...acc })
         }).catch(() => {});
       }
     }
   }
 
-  // Connected = has a usable key; Live = session tokens were found and checked
+  // Connected = has a usable key or at least a masked entry from the pool;
+  // Live = session tokens were found and checked.
   const liveCount = allAccounts.filter(a => a.liveVerified === true || a.isLive === true || (a.status && a.status.includes('Live'))).length;
-  const connectedCount = allAccounts.filter(a => a.connected !== false && Boolean(a.apiKey)).length;
+  const connectedCount = allAccounts.filter(a => a.connected !== false && Boolean(a.apiKey || a.apiKeyPreview)).length;
   if (countLabel) countLabel.textContent = connectedCount;
   if (totalAccEl) totalAccEl.textContent = allAccounts.length;
   if (liveAccEl) liveAccEl.textContent = liveCount;
@@ -555,13 +576,13 @@ async function loadAccountsList() {
           </div>
         </td>
         <td><span class="status-tag active">${acc.plan || 'Pro'}</span></td>
-        <td><code class="inline-code" title="${acc.apiKey || ''}" style="${isActive ? 'color: #10b981; font-weight: 700;' : ''}">${apiKeyPreview}</code></td>
+        <td><code class="inline-code" title="${acc.apiKey || acc.apiKeyPreview || ''}" style="${isActive ? 'color: #10b981; font-weight: 700;' : ''}">${apiKeyPreview}</code></td>
         <td>${remainingQuota} tokens</td>
         <td class="status-cell">${statusHtml}</td>
         <td class="last-checked-cell">${lastCheckedHtml}</td>
         <td>
           <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-            <button class="btn-check-live" onclick="checkAccountLive('${acc.id}', '${acc.apiKey}')" title="Kiểm tra độ trễ và tính hợp lệ của Cookie">
+            <button class="btn-check-live" onclick="checkAccountLive('${acc.id}', '${acc.apiKey || ''}')" title="Kiểm tra độ trễ và tính hợp lệ của Cookie">
               🔍 Check Live
             </button>
             <button class="btn-secondary" style="padding: 4px 8px; font-size: 11px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);" onclick="updateAccountCookie('${acc.id}', '${acc.email}')" title="Nhập hoặc dán Cookie mới cho tài khoản này">
@@ -569,7 +590,9 @@ async function loadAccountsList() {
             </button>
             ${isActive 
               ? '<span style="padding: 4px 8px; font-size: 11px; color: #10b981; font-weight: 700;">✓ Đang dùng</span>' 
-              : `<button class="btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="useAccountAsActive('${acc.apiKey}')">Dùng key này</button>`}
+              : acc.apiKey
+                ? `<button class="btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="useAccountAsActive('${acc.apiKey}')">Dùng key này</button>`
+                : '<span style="padding: 4px 8px; font-size: 11px; color: var(--text-muted);" title="Key đầy đủ chỉ trả cho tài khoản đang dùng key của chính nó">🔒 Key ẩn</span>'}
             <button class="btn-secondary" style="padding: 4px 8px; font-size: 11px; color: #f87171;" onclick="deleteAccount('${acc.id}', '${acc.email}')">Xóa</button>
           </div>
         </td>
@@ -599,7 +622,7 @@ async function updateAccountCookie(id, email) {
       body: JSON.stringify({
         action: 'sync',
         id: acc?.id || id,
-        email: email,
+        email: acc?.email || (String(email).includes('***') ? undefined : email),
         apiKey: acc?.apiKey,
         cookieString: cookieStr.trim()
       })
@@ -799,6 +822,10 @@ function syncActiveApiKeyEverywhere(apiKey, accountData = {}) {
 }
 
 function useAccountAsActive(apiKey) {
+  if (!apiKey) {
+    showNotice('Key đầy đủ chỉ hiện với tài khoản đang dùng. Hãy nạp lại Cookie hoặc kết nối lại tài khoản này để lấy key.', 'error');
+    return;
+  }
   const localList = getLocalAccounts();
   const acc = localList.find(a => a.apiKey === apiKey) || {};
   syncActiveApiKeyEverywhere(apiKey, acc);

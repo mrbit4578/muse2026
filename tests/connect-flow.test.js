@@ -127,10 +127,23 @@ test('4. reconnecting the same account returns the same key (idempotent)', async
 });
 
 test('5. the account pool lists the connected account', async () => {
-  const body = await (await fetch(`${BASE}/api/accounts`)).json();
-  assert.equal(body.success, true);
-  const account = body.accounts.find(a => a.email === EMAIL);
-  assert.ok(account, 'connected account must be listed');
+  const issued = await (await postJson(`${BASE}/api/auth/extract-session`, { cookieString: COOKIES, email: EMAIL })).json();
+
+  const anonymous = await (await fetch(`${BASE}/api/accounts`)).json();
+  assert.equal(anonymous.success, true);
+  assert.equal(anonymous.authenticated, false);
+  const masked = anonymous.accounts.find(a => a.id === issued.accountId);
+  assert.ok(masked, 'connected account must be listed');
+  assert.equal(masked.email.includes('***'), true);
+  assert.equal(masked.apiKey, undefined);
+
+  const authed = await (await fetch(`${BASE}/api/accounts`, {
+    headers: { Authorization: `Bearer ${issued.apiKey}` }
+  })).json();
+  assert.equal(authed.authenticated, true);
+  const account = authed.accounts.find(a => a.id === issued.accountId);
+  assert.equal(account.email, EMAIL);
+  assert.equal(account.apiKey, issued.apiKey);
   assert.equal(account.liveVerified, true);
   assert.equal(account.connected, true);
 });

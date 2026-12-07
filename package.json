@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vercel dev",
     "start": "node server.js",
-    "test": "node tests/kaizen_verification.test.js && node --test tests/muse-gateway.test.js tests/connect-flow.test.js tests/router.test.js tests/vps-service.test.js tests/image-prompt.test.js tests/video-drama.test.js",
+    "test": "node tests/kaizen_verification.test.js && node --test tests/muse-gateway.test.js tests/connect-flow.test.js tests/accounts-auth.test.js tests/router.test.js tests/vps-service.test.js tests/image-prompt.test.js tests/video-drama.test.js",
     "build": "node -e \"const fs=require('fs'); fs.cpSync('public','dist',{recursive:true}); console.log('Build completed: public assets copied to dist')\""
   },
   "keywords": [
