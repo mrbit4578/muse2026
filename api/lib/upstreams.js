@@ -142,7 +142,13 @@ async function callOpenAICompatible(options) {
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        Accept: stream ? 'text/event-stream' : 'application/json'
+        Accept: stream ? 'text/event-stream' : 'application/json',
+        // Never reuse a pooled upstream socket. An idle keep-alive connection
+        // that the upstream or a middlebox silently drops leaves the request
+        // waiting until the full timeout (production outage 07/12: every call
+        // after a few idle minutes failed until the service was restarted).
+        // `Connection: close` makes undici open a fresh socket per call.
+        Connection: 'close'
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(upstreamTimeoutMs())

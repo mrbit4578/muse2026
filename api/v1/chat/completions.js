@@ -387,6 +387,15 @@ module.exports = async function handler(req, res) {
 
   if (!winner) {
     const configured = attempts.some(attempt => !attempt.skipped);
+    // The reasons each tier failed must reach journalctl; without this the
+    // service looks healthy while every request 502s. Never log keys, cookies,
+    // Authorization headers or user message content — attempts carry only
+    // provider, HTTP status/skip flag and a short sanitised reason.
+    console.error('[chat/completions] tất cả upstream đều thất bại', JSON.stringify({
+      code: configured ? 'ALL_UPSTREAMS_FAILED' : 'NO_UPSTREAM_CONFIGURED',
+      model: requestedModel,
+      attempts
+    }));
     return res.status(configured ? 502 : 503).json({
       error: {
         message: configured
