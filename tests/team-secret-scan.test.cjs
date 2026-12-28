@@ -224,3 +224,10 @@ test('round7 scanner: unicode escapes, duplicate keys, self-scan', () => {
     assert.ok(scanFile(selfCopy), 'secret inside the scanner file must be detected');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('round8 CRLF: CRLF workflow passes and CRLF+weakened workflow fails', () => {
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8');
+  const crlf = wf.replace(/\r?\n/g, '\r\n');
+  assert.ok(workflowOk(crlf), 'CRLF workflow must pass');
+  assert.ok(!workflowOk(crlf.replace('contents: read', 'contents: write')), 'CRLF + weakened workflow must fail');
+});
