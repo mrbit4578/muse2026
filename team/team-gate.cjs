@@ -30,12 +30,26 @@ function baseHasDashboard(root, env = process.env, git = execFileSync) {
     try { git('git', ['cat-file', '-e', `${sha}:${p}`], { cwd: root, stdio: 'ignore' }); return true; } catch (_) { return false; }
   });
 }
-function validate(root, env = process.env, inspectBase = baseHasDashboard) {
+// Dashboard files are mandatory once they have ever landed in HEAD's
+// history: deleting all four locally (or in a follow-up commit) must fail
+// the same gate CI runs, even with no PR base to compare against. Before
+// the dashboard branch merges, HEAD history has none of them, so this
+// branch alone still passes. A non-git fixture simply has no history.
+function historyHasDashboard(root, git = execFileSync) {
+  try {
+    const out = git('git', ['log', '-1', '--format=%H', 'HEAD', '--', ...BASELINE.dashboard],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return /^[a-f0-9]{40}/i.test(String(out).trim());
+  } catch (_) { return false; }
+}
+function validate(root, env = process.env, inspectBase = baseHasDashboard,
+  inspectHistory = historyHasDashboard) {
   let manifest;
   try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'team/required-files.json'), 'utf8')); } catch (_) { throw new Error('required manifest missing or invalid'); }
   if (!isDeepStrictEqual(manifest, BASELINE)) throw new Error('required manifest changed');
   if (BASELINE.required.some((p) => !existsFile(root, p))) throw new Error('required file missing');
-  const dashboard = BASELINE.dashboard.some((p) => existsFile(root, p)) || inspectBase(root, env);
+  const dashboard = BASELINE.dashboard.some((p) => existsFile(root, p))
+    || inspectBase(root, env) || inspectHistory(root);
   if (dashboard && BASELINE.dashboard.some((p) => !existsFile(root, p))) throw new Error('dashboard required file missing');
   const tests = new Set(BASELINE.tests);
   if (dashboard) for (const p of BASELINE.dashboard) if (p.endsWith('.test.cjs')) tests.add(p);
@@ -64,4 +78,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { BASELINE, validate, preflight, baseHasDashboard };
+module.exports = { BASELINE, validate, preflight, baseHasDashboard, historyHasDashboard };

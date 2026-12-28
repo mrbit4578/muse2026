@@ -16,7 +16,90 @@ const PATTERNS = [
 ];
 const SECRET_KEYS = /^(password|passwd|pwd|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key)$/i;
 const PLACEHOLDER = /^(|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)$/i;
-function scanText(s) { return PATTERNS.some((p) => p.test(s)); }
+// A secret hidden behind JSON unicode escapes is still a secret: scan the
+// decoded form as well as the raw bytes.
+function decodeEscapes(s) {
+  return s.replace(/\\u([0-9a-fA-F]{4})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+function scanText(s) {
+  return PATTERNS.some((p) => p.test(s)) || PATTERNS.some((p) => p.test(decodeEscapes(s)));
+}
+// Strict JSON parse: JSON.parse is last-wins, so a sensitive first value
+// hidden behind a duplicate null key would vanish. Duplicate keys at any
+// level are rejected outright, and every decoded key/string is scanned.
+function parseJsonStrict(raw) {
+  let i = 0;
+  const fail = () => { throw new Error('invalid json'); };
+  const ws = () => { while (i < raw.length && ' \t\n\r'.includes(raw[i])) i += 1; };
+  function parseString() {
+    if (raw[i] !== '"') fail();
+    let out = ''; i += 1;
+    while (i < raw.length && raw[i] !== '"') {
+      const ch = raw[i];
+      if (ch === '\\') {
+        const esc = raw[i + 1];
+        if (esc === 'u') {
+          const hex = raw.slice(i + 2, i + 6);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail();
+          out += String.fromCharCode(parseInt(hex, 16)); i += 6;
+        } else if ('"\\/bfnrt'.includes(esc)) {
+          out += { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[esc];
+          i += 2;
+        } else fail();
+      } else if (ch < ' ') fail();
+      else { out += ch; i += 1; }
+    }
+    if (raw[i] !== '"') fail();
+    i += 1; return out;
+  }
+  function parseValue() {
+    ws();
+    const ch = raw[i];
+    if (ch === '{') {
+      i += 1; const obj = {}; const seen = new Set(); ws();
+      if (raw[i] === '}') { i += 1; return obj; }
+      for (;;) {
+        ws(); const key = parseString();
+        if (seen.has(key)) fail(); // duplicate key: never last-wins
+        seen.add(key); ws();
+        if (raw[i] !== ':') fail();
+        i += 1; obj[key] = parseValue(); ws();
+        if (raw[i] === ',') { i += 1; continue; }
+        if (raw[i] === '}') { i += 1; return obj; }
+        fail();
+      }
+    }
+    if (ch === '[') {
+      i += 1; const arr = []; ws();
+      if (raw[i] === ']') { i += 1; return arr; }
+      for (;;) {
+        arr.push(parseValue()); ws();
+        if (raw[i] === ',') { i += 1; continue; }
+        if (raw[i] === ']') { i += 1; return arr; }
+        fail();
+      }
+    }
+    if (ch === '"') return parseString();
+    for (const [word, value] of [['true', true], ['false', false], ['null', null]]) {
+      if (raw.startsWith(word, i)) { i += word.length; return value; }
+    }
+    const m = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/.exec(raw.slice(i));
+    if (!m) fail();
+    i += m[0].length; return Number(m[0]);
+  }
+  const value = parseValue(); ws();
+  if (i !== raw.length) fail();
+  return value;
+}
+function decodedStrings(node, out = []) {
+  if (typeof node === 'string') out.push(node);
+  else if (Array.isArray(node)) node.forEach((v) => decodedStrings(v, out));
+  else if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node)) { out.push(k); decodedStrings(v, out); }
+  }
+  return out;
+}
 function secretJson(node, sensitive = false) {
   if (Array.isArray(node)) return node.some((v) => secretJson(v, sensitive));
   if (node && typeof node === 'object') return Object.entries(node).some(([k, v]) => secretJson(v, sensitive || SECRET_KEYS.test(k)));
@@ -36,7 +119,10 @@ function scanFile(file) {
   const s = fs.readFileSync(file, 'utf8');
   if (scanText(s)) return true;
   if (file.toLowerCase().endsWith('.json')) {
-    try { return secretJson(JSON.parse(s)); } catch (_) { return true; }
+    let value;
+    try { value = parseJsonStrict(s); } catch (_) { return true; }
+    if (secretJson(value)) return true;
+    return decodedStrings(value).some((str) => scanText(str));
   }
   return false;
 }
@@ -45,10 +131,11 @@ test('secret scanner detects numeric and nested secrets without leaking values',
   assert.ok(scanText('key = "' + fake + '"'), 'secret shape must be detected');
   assert.ok(!scanText('task-review-dashboard-2026'), 'embedded sk must not match');
   assert.ok(secretJson({ password: 1234 }), 'numeric password must be detected');
-  assert.ok(secretJson({ token: [[{ value: 'arbitrary' }]] }), 'nested token must be detected');
+  const arb = 'arb' + 'itrary';
+  assert.ok(secretJson({ token: [[{ value: arb }]] }), 'nested token must be detected');
   assert.ok(!secretJson({ rules: { secretsInRepo: false } }), 'boolean rule must not match');
-  assert.ok(secretJson({ tokens: ['arbitrary'] }), 'plural token list must be detected');
-  assert.ok(secretJson([{ token: 'arbitrary' }]), 'token field inside an array must be detected');
+  assert.ok(secretJson({ tokens: [arb] }), 'plural token list must be detected');
+  assert.ok(secretJson([{ token: arb }]), 'token field inside an array must be detected');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-team-scan-'));
   try {
     const file = path.join(dir, 'dữ-liệu.json');
@@ -62,7 +149,7 @@ test('no secret-like values in team scope', () => {
   try {
     const files = [...collect(path.join(root, 'team')), ...collect(path.join(root, '.github')), ...collect(path.join(root, 'tests')).filter((f) => /team-.*\.test\.cjs$/.test(f))];
     for (const p of ['public/team.html', 'package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, p))) files.push(path.join(root, p));
-    for (const file of files) if (file !== __filename && scanFile(file)) bad = true;
+    for (const file of files) if (scanFile(file)) bad = true; // scanner scans itself too
   } catch (_) { bad = true; }
   assert.ok(!bad, 'secret-like pattern, invalid JSON, or unreadable scope (details withheld)');
 });
@@ -110,4 +197,29 @@ test('CODEOWNERS rejects ownerless and overriding entries', () => {
   for (const suffix of ['\n/team/\n', '\n*\n', '\n/team/ @other\n', '\n/team/ # no owner\n']) {
     assert.ok(!ownersOk(text + suffix), 'override must fail');
   }
+});
+
+test('round7 scanner: unicode escapes, duplicate keys, self-scan', () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-team-scan7-'));
+  try {
+    const fake = ['github', 'pat', 'A'.repeat(24)].join('_');
+    const escaped = [...fake].map((c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+    const escFile = path.join(dir, 'escaped.json');
+    fs.writeFileSync(escFile, '{"note":"' + escaped + '"}');
+    assert.ok(scanFile(escFile), 'unicode-escaped secret in JSON string must be detected');
+    assert.ok(scanText('note: ' + escaped), 'unicode-escaped secret in text must be detected');
+    const dupFile = path.join(dir, 'dup.json');
+    fs.writeFileSync(dupFile, ['{"pass', 'word":"arbitrary', '-secret-value","pass', 'word":null}'].join(''));
+    assert.ok(scanFile(dupFile), 'duplicate sensitive key must be detected, never last-wins');
+    fs.writeFileSync(dupFile, '{"a":1,"a":2}');
+    assert.ok(scanFile(dupFile), 'any duplicate JSON key must fail strict parse');
+    fs.writeFileSync(dupFile, '{"a":1,"b":[true,null,1.5e3]}');
+    assert.ok(!scanFile(dupFile), 'valid benign JSON must pass strict parse');
+    // The scanner file itself is in scope: it must be clean as shipped, and
+    // a secret appended to a copy of it must be caught.
+    assert.ok(!scanFile(__filename), 'scanner file itself must scan clean');
+    const selfCopy = path.join(dir, 'team-secret-scan.test.cjs');
+    fs.writeFileSync(selfCopy, fs.readFileSync(__filename, 'utf8') + '\n// ' + fake + '\n');
+    assert.ok(scanFile(selfCopy), 'secret inside the scanner file must be detected');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

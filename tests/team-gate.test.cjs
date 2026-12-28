@@ -86,3 +86,14 @@ test('shared preflight rejects skipped workflow, missing deletion step and eithe
     assert.throws(() => preflight(dir, {}), /gate policy invalid/);
   }
 }));
+
+test('round7 dashboard in HEAD history makes all four files mandatory locally', () => run((dir) => {
+  const { historyHasDashboard } = require('../team/team-gate.cjs');
+  assert.equal(historyHasDashboard(dir, () => 'a'.repeat(40) + '\n'), true);
+  assert.equal(historyHasDashboard(dir, () => ''), false);
+  assert.equal(historyHasDashboard(dir, () => { throw new Error('no git'); }), false);
+  // All four deleted, no PR base: history alone must fail the gate.
+  assert.throws(() => validate(dir, {}, () => false, () => true), undefined,
+    'deleting every dashboard artifact must fail when history has them');
+  assert.ok(validate(dir, {}, () => false, () => false).length >= BASELINE.tests.length);
+}));

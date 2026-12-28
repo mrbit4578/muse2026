@@ -113,7 +113,7 @@ test('blocker: claim only from claimable states, idempotent for same owner', () 
       owner: status === 'backlog' ? null : 'muse.h',
       leaseUntil: status === 'backlog' || status === 'done' ? null : new Date(NOW + 3600000).toISOString(),
       ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
-      ...(status === 'done' ? { confirmedBy: 'mese.mrbit' } : {}),
+      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [{ event: 'done' }] } : {}),
     };
     assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
   }
@@ -350,4 +350,24 @@ test('handoff type and complete strings, non-active leases', () => {
   assert.match(validateBoard(b, NOW).join(), /done task must have leaseUntil null/);
   b.tasks[0].leaseUntil = null; b.tasks[0].handoff = { ...HANDOFF, summary: 42 };
   assert.match(validateBoard(b, NOW).join(), /handoff.summary/);
+});
+
+test('round7: done needs owner + history, title needs non-whitespace', () => {
+  const genuine = () => {
+    const b = board();
+    Object.assign(b.tasks[0], { status: 'done', owner: 'muse.h', leaseUntil: null,
+      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [{ event: 'done' }] });
+    return b;
+  };
+  assert.deepEqual(validateBoard(genuine(), NOW), []);
+  const noOwner = genuine(); noOwner.tasks[0].owner = null;
+  assert.match(validateBoard(noOwner, NOW).join(), /done without owner/);
+  for (const history of [[], undefined, 'x']) {
+    const b = genuine(); b.tasks[0].history = history;
+    assert.match(validateBoard(b, NOW).join(), /done without history|history must be an array/);
+  }
+  for (const title of ['', '   ', '\t\n', 42, undefined]) {
+    const b = board(); b.tasks[0].title = title;
+    assert.match(validateBoard(b, NOW).join(), /title must be a non-empty string/);
+  }
 });

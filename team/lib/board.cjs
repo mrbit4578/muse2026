@@ -143,6 +143,7 @@ function validateBoard(board, now = Date.now()) {
     if (taskIds.has(t.id)) errors.push(`duplicate task: ${t.id}`);
     taskIds.add(t.id);
     if (!STATUSES.includes(t.status)) errors.push(`task ${t.id}: bad status ${t.status}`);
+    if (typeof t.title !== 'string' || !t.title.trim()) errors.push(`task ${t.id}: title must be a non-empty string`);
     // owner: null is the only "no owner" value; active tasks must have one.
     if (t.owner !== null && t.owner !== undefined) {
       if (typeof t.owner !== 'string' || !t.owner.trim()) {
@@ -196,6 +197,13 @@ function validateBoard(board, now = Date.now()) {
           errors.push(`task ${t.id}: handoff.${field} required in ${t.status}`);
         }
       }
+    }
+    // Genuine done is only reachable via claim -> review -> confirmDone, so
+    // it always carries its owner and a non-empty history. Ownerless or
+    // history-free done is fabricated state, however valid the handoff.
+    if (t.status === 'done' && !t.owner) errors.push(`task ${t.id}: done without owner (owner is null)`);
+    if (t.status === 'done' && (!Array.isArray(t.history) || t.history.length === 0)) {
+      errors.push(`task ${t.id}: done without history`);
     }
     if (t.status === 'done' && t.confirmedBy !== leadId) {
       errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);

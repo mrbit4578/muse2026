@@ -7,49 +7,212 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateBoard, canonicalScopeEntry, parseRfc3339, claimTask, transition, confirmDone } = require('../team/lib/board.cjs');
-// Zero-dependency Draft 2020-12 subset interpreter: it reads the real
-// team/board.schema.json from disk and fails closed on any keyword it does
-// not implement, so adding a required field to the schema takes effect and
-// an unimplemented construct can never silently pass.
-const SCHEMA_KEYWORDS = new Set(['$schema', 'title', 'type', 'properties', 'required',
-  'items', 'minItems', 'uniqueItems', 'minLength', 'pattern', 'enum', 'const',
-  'format', 'allOf', 'if', 'then']);
-function schemaOk(schema, value) {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false;
-  for (const key of Object.keys(schema)) if (!SCHEMA_KEYWORDS.has(key)) return false;
-  if (schema.const !== undefined && value !== schema.const) return false;
-  if (schema.enum !== undefined && !schema.enum.includes(value)) return false;
-  if (schema.type !== undefined) {
-    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-    const typeOk = types.some((t) => t === 'null' ? value === null
-      : t === 'array' ? Array.isArray(value)
-      : t === 'object' ? Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-      : t === 'integer' ? Number.isInteger(value)
-      : typeof value === t);
-    if (!typeOk) return false;
+// Zero-dependency Draft 2020-12 interpreter: reads the real
+// team/board.schema.json from disk. The whole schema tree is meta-validated
+// BEFORE evaluation (unknown keyword/type, invalid pattern, dangling $ref,
+// malformed combinator anywhere -- including an unexecuted `then` -- is a
+// schema error), so condition-false can never mask a broken schema.
+// Verdicts are fixed strings ('ok' | 'data' | 'schema'); schema text and
+// board values are never interpolated into messages, so a secret embedded
+// in a malformed pattern cannot leak to CI logs.
+const SCHEMA_KEYWORDS = new Set(['$schema', '$id', '$anchor', '$ref', '$defs',
+  'definitions', 'title', 'description', 'default', 'examples', 'deprecated',
+  'readOnly', 'writeOnly', 'type', 'enum', 'const', 'properties',
+  'patternProperties', 'additionalProperties', 'propertyNames', 'required',
+  'dependentRequired', 'minProperties', 'maxProperties', 'items',
+  'prefixItems', 'contains', 'minContains', 'maxContains', 'minItems',
+  'maxItems', 'uniqueItems', 'minLength', 'maxLength', 'pattern', 'format',
+  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
+  'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else']);
+const SCHEMA_TYPES = new Set(['null', 'boolean', 'object', 'array', 'number', 'string', 'integer']);
+const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+function canon(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v === 0 ? 0 : v);
+  if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+  return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+}
+const deepEqual = (a, b) => canon(a) === canon(b);
+function resolveRef(ref, root) {
+  if (typeof ref !== 'string' || !ref.startsWith('#')) return undefined;
+  if (ref === '#') return root;
+  if (!ref.startsWith('#/')) return undefined;
+  let node = root;
+  for (const raw of ref.slice(2).split('/')) {
+    const key = decodeURIComponent(raw).replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!plainObject(node) && !Array.isArray(node)) return undefined;
+    if (!Object.hasOwn(node, key)) return undefined;
+    node = node[key];
   }
-  if (typeof value === 'string') {
-    if (schema.minLength !== undefined && value.length < schema.minLength) return false;
-    if (schema.pattern !== undefined && !(new RegExp(schema.pattern)).test(value)) return false;
-    if (schema.format === 'date-time' && !Number.isFinite(parseRfc3339(value))) return false;
-    if (schema.format !== undefined && schema.format !== 'date-time') return false;
-  }
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) return false;
-    if (schema.uniqueItems && new Set(value.map((v) => JSON.stringify(v))).size !== value.length) return false;
-    if (schema.items !== undefined && !value.every((v) => schemaOk(schema.items, v))) return false;
-  }
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    for (const field of schema.required || []) if (!Object.hasOwn(value, field)) return false;
-    for (const [field, sub] of Object.entries(schema.properties || {})) {
-      if (Object.hasOwn(value, field) && !schemaOk(sub, value[field])) return false;
+  return node;
+}
+const nonNegInt = (v) => Number.isInteger(v) && v >= 0;
+const stringList = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string')
+  && new Set(v).size === v.length;
+function checkSchema(schema, root, stack = new Set()) {
+  if (typeof schema === 'boolean') return true;
+  if (!plainObject(schema) || stack.has(schema)) return plainObject(schema);
+  stack.add(schema);
+  try {
+    for (const key of Object.keys(schema)) if (!SCHEMA_KEYWORDS.has(key)) return false;
+    if (schema.type !== undefined) {
+      const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+      if (!types.length || new Set(types).size !== types.length
+        || types.some((t) => !SCHEMA_TYPES.has(t))) return false;
     }
-  }
-  for (const sub of schema.allOf || []) if (!schemaOk(sub, value)) return false;
-  if (schema.if !== undefined) {
-    if (schemaOk(schema.if, value) && schema.then !== undefined && !schemaOk(schema.then, value)) return false;
-  } else if (schema.then !== undefined) return false;
-  return true;
+    if (schema.enum !== undefined && (!Array.isArray(schema.enum) || !schema.enum.length)) return false;
+    for (const key of ['title', 'description', 'format', '$id', '$anchor', '$schema']) {
+      if (schema[key] !== undefined && typeof schema[key] !== 'string') return false;
+    }
+    if (schema.pattern !== undefined) {
+      if (typeof schema.pattern !== 'string') return false;
+      try { new RegExp(schema.pattern, 'u'); } catch (_) { return false; }
+    }
+    for (const key of ['minLength', 'maxLength', 'minItems', 'maxItems',
+      'minProperties', 'maxProperties', 'minContains', 'maxContains']) {
+      if (schema[key] !== undefined && !nonNegInt(schema[key])) return false;
+    }
+    for (const [lo, hi] of [['minLength', 'maxLength'], ['minItems', 'maxItems'],
+      ['minProperties', 'maxProperties'], ['minContains', 'maxContains']]) {
+      if (schema[lo] !== undefined && schema[hi] !== undefined && schema[lo] > schema[hi]) return false;
+    }
+    for (const key of ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum']) {
+      if (schema[key] !== undefined && !Number.isFinite(schema[key])) return false;
+    }
+    if (schema.multipleOf !== undefined
+      && !(Number.isFinite(schema.multipleOf) && schema.multipleOf > 0)) return false;
+    if (schema.uniqueItems !== undefined && typeof schema.uniqueItems !== 'boolean') return false;
+    if (schema.required !== undefined && !stringList(schema.required)) return false;
+    for (const key of ['properties', '$defs', 'definitions']) {
+      if (schema[key] !== undefined && (!plainObject(schema[key])
+        || !Object.values(schema[key]).every((sub) => checkSchema(sub, root, stack)))) return false;
+    }
+    if (schema.patternProperties !== undefined) {
+      if (!plainObject(schema.patternProperties)) return false;
+      for (const [pattern, sub] of Object.entries(schema.patternProperties)) {
+        try { new RegExp(pattern, 'u'); } catch (_) { return false; }
+        if (!checkSchema(sub, root, stack)) return false;
+      }
+    }
+    if (schema.dependentRequired !== undefined) {
+      if (!plainObject(schema.dependentRequired)
+        || !Object.values(schema.dependentRequired).every(stringList)) return false;
+    }
+    for (const key of ['additionalProperties', 'propertyNames', 'items',
+      'contains', 'not', 'if', 'then', 'else']) {
+      if (schema[key] !== undefined && !checkSchema(schema[key], root, stack)) return false;
+    }
+    for (const key of ['prefixItems', 'allOf', 'anyOf', 'oneOf']) {
+      if (schema[key] !== undefined && (!Array.isArray(schema[key]) || !schema[key].length
+        || !schema[key].every((sub) => checkSchema(sub, root, stack)))) return false;
+    }
+    if (schema.$ref !== undefined) {
+      const target = resolveRef(schema.$ref, root);
+      if (target === undefined || !checkSchema(target, root, stack)) return false;
+    }
+    return true;
+  } finally { stack.delete(schema); }
+}
+function evalSchema(schema, value, root, stack = []) {
+  if (typeof schema === 'boolean') return schema;
+  if (stack.some(([s, v]) => s === schema && v === value)) return false; // $ref cycle: fail closed
+  stack.push([schema, value]);
+  try {
+    if (schema.$ref !== undefined && !evalSchema(resolveRef(schema.$ref, root), value, root, stack)) return false;
+    if (schema.const !== undefined && !deepEqual(value, schema.const)) return false;
+    if (schema.enum !== undefined && !schema.enum.some((v) => deepEqual(v, value))) return false;
+    if (schema.type !== undefined) {
+      const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+      const ok = types.some((t) => t === 'null' ? value === null
+        : t === 'array' ? Array.isArray(value)
+        : t === 'object' ? plainObject(value)
+        : t === 'integer' ? Number.isInteger(value)
+        : t === 'number' ? typeof value === 'number' && Number.isFinite(value)
+        : typeof value === t);
+      if (!ok) return false;
+    }
+    if (typeof value === 'string') {
+      const points = [...value].length; // minLength counts code points, not UTF-16 units
+      if (schema.minLength !== undefined && points < schema.minLength) return false;
+      if (schema.maxLength !== undefined && points > schema.maxLength) return false;
+      if (schema.pattern !== undefined) {
+        let re; try { re = new RegExp(schema.pattern, 'u'); } catch (_) { return false; }
+        if (!re.test(value)) return false;
+      }
+      // Only date-time is asserted (the board schema relies on it); other
+      // formats are annotations, per Draft 2020-12 default vocabulary.
+      if (schema.format === 'date-time' && !Number.isFinite(parseRfc3339(value))) return false;
+    }
+    if (typeof value === 'number') {
+      if (schema.minimum !== undefined && value < schema.minimum) return false;
+      if (schema.maximum !== undefined && value > schema.maximum) return false;
+      if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) return false;
+      if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) return false;
+      if (schema.multipleOf !== undefined
+        && Math.abs(value / schema.multipleOf - Math.round(value / schema.multipleOf)) > 1e-9) return false;
+    }
+    if (Array.isArray(value)) {
+      if (schema.minItems !== undefined && value.length < schema.minItems) return false;
+      if (schema.maxItems !== undefined && value.length > schema.maxItems) return false;
+      if (schema.uniqueItems && new Set(value.map(canon)).size !== value.length) return false;
+      const prefix = schema.prefixItems || [];
+      for (let i = 0; i < Math.min(prefix.length, value.length); i += 1) {
+        if (!evalSchema(prefix[i], value[i], root, stack)) return false;
+      }
+      if (schema.items !== undefined) {
+        for (let i = prefix.length; i < value.length; i += 1) {
+          if (!evalSchema(schema.items, value[i], root, stack)) return false;
+        }
+      }
+      if (schema.contains !== undefined) {
+        const hits = value.filter((v) => evalSchema(schema.contains, v, root, stack)).length;
+        if (hits < (schema.minContains !== undefined ? schema.minContains : 1)) return false;
+        if (schema.maxContains !== undefined && hits > schema.maxContains) return false;
+      }
+    }
+    if (plainObject(value)) {
+      const keys = Object.keys(value);
+      if (schema.minProperties !== undefined && keys.length < schema.minProperties) return false;
+      if (schema.maxProperties !== undefined && keys.length > schema.maxProperties) return false;
+      for (const field of schema.required || []) if (!Object.hasOwn(value, field)) return false;
+      const props = schema.properties || {};
+      const patterns = Object.entries(schema.patternProperties || {})
+        .map(([p, sub]) => [new RegExp(p, 'u'), sub]);
+      for (const key of keys) {
+        let matched = false;
+        if (Object.hasOwn(props, key)) {
+          matched = true;
+          if (!evalSchema(props[key], value[key], root, stack)) return false;
+        }
+        for (const [re, sub] of patterns) {
+          if (re.test(key)) { matched = true; if (!evalSchema(sub, value[key], root, stack)) return false; }
+        }
+        if (!matched && schema.additionalProperties !== undefined
+          && !evalSchema(schema.additionalProperties, value[key], root, stack)) return false;
+        if (schema.propertyNames !== undefined
+          && !evalSchema(schema.propertyNames, key, root, stack)) return false;
+      }
+      for (const [field, deps] of Object.entries(schema.dependentRequired || {})) {
+        if (Object.hasOwn(value, field) && deps.some((d) => !Object.hasOwn(value, d))) return false;
+      }
+    }
+    for (const sub of schema.allOf || []) if (!evalSchema(sub, value, root, stack)) return false;
+    if (schema.anyOf !== undefined
+      && !schema.anyOf.some((sub) => evalSchema(sub, value, root, stack))) return false;
+    if (schema.oneOf !== undefined
+      && schema.oneOf.filter((sub) => evalSchema(sub, value, root, stack)).length !== 1) return false;
+    if (schema.not !== undefined && evalSchema(schema.not, value, root, stack)) return false;
+    if (schema.if !== undefined) {
+      const branch = evalSchema(schema.if, value, root, stack) ? schema.then : schema.else;
+      if (branch !== undefined && !evalSchema(branch, value, root, stack)) return false;
+    } // then/else without if are annotations: no effect, not an error
+    return true;
+  } finally { stack.pop(); }
+}
+function schemaVerdict(schema, value) {
+  try {
+    if (!checkSchema(schema, schema)) return 'schema';
+    return evalSchema(schema, value, schema) ? 'ok' : 'data';
+  } catch (_) { return 'schema'; }
 }
 let boardSchema;
 try {
@@ -57,7 +220,7 @@ try {
 } catch (_) {
   assert.fail('board schema missing or invalid (details withheld)');
 }
-const validateSchema = (board) => schemaOk(boardSchema, board);
+const validateSchema = (board) => schemaVerdict(boardSchema, board);
 const boardPath = path.join(__dirname, '..', 'team', 'board.json');
 const regPath = path.join(__dirname, '..', 'team', 'registry.json');
 const AGENT_ID = /^[a-z0-9._-]+$/;
@@ -81,7 +244,8 @@ function dupIds(items) {
 function validateLive(board, reg) {
   if (!board || typeof board !== 'object' || Array.isArray(board)) return 'board';
   // Never interpolate Ajv paths, params, or messages: keys and values are untrusted.
-  if (!validateSchema(board)) return 'board schema';
+  const verdict = validateSchema(board);
+  if (verdict !== 'ok') return verdict === 'schema' ? 'board schema invalid' : 'board schema';
   if (board.version !== 1) return 'board.version';
   if (!reg || typeof reg !== 'object' || Array.isArray(reg)) return 'registry';
   if (reg.version !== 1) return 'registry.version';
@@ -220,4 +384,60 @@ test('schema is authoritative and handoff and lease constraints apply to all sta
   const sentinel = ['sensitive', 'value', '98765'].join('_');
   const copy = structuredClone(b); copy.tasks[0][sentinel] = sentinel; copy.tasks[0].handoff = null;
   assert.ok(!validateLive(copy, r).includes(sentinel));
+});
+
+test('round7 schema interpreter: combinators, $ref, unicode, fail-closed meta-validation', () => {
+  const v = schemaVerdict;
+  // anyOf inside if/then: condition matches via either branch
+  const anyIf = { if: { anyOf: [
+    { properties: { a: { const: 1 } }, required: ['a'] },
+    { properties: { b: { const: 2 } }, required: ['b'] }] },
+    then: { required: ['c'] } };
+  assert.equal(v(anyIf, { a: 1 }), 'data');
+  assert.equal(v(anyIf, { b: 2, c: 0 }), 'ok');
+  assert.equal(v(anyIf, { x: 1 }), 'ok');
+  // $ref inside if, resolved against $defs
+  const refIf = { $defs: { isDone: { properties: { status: { const: 'done' } }, required: ['status'] } },
+    if: { $ref: '#/$defs/isDone' }, then: { required: ['owner'] } };
+  assert.equal(v(refIf, { status: 'done' }), 'data');
+  assert.equal(v(refIf, { status: 'done', owner: 'muse.h' }), 'ok');
+  assert.equal(v(refIf, { status: 'ready' }), 'ok');
+  assert.equal(v({ $ref: '#/$defs/missing', $defs: {} }, {}), 'schema');
+  // minLength counts code points; pattern uses the unicode flag
+  assert.equal(v({ type: 'string', minLength: 2 }, '\u{1F600}'), 'data');
+  assert.equal(v({ type: 'string', minLength: 2 }, '\u{1F600}\u{1F600}'), 'ok');
+  assert.equal(v({ type: 'string', pattern: '^\\p{L}+$' }, 'abc'), 'ok');
+  assert.equal(v({ type: 'string', pattern: '^\\p{L}+$' }, '123'), 'data');
+  // uniqueItems uses deep equality: key order does not hide a duplicate
+  assert.equal(v({ type: 'array', uniqueItems: true }, [{ a: 1, b: 2 }, { b: 2, a: 1 }]), 'data');
+  assert.equal(v({ type: 'array', uniqueItems: true }, [{ a: 1 }, { a: 2 }]), 'ok');
+  // broken schema is a schema error even when the broken branch never runs
+  assert.equal(v({ type: ['string', 'bogus'] }, 'x'), 'schema');
+  assert.equal(v({ if: { properties: { status: { const: 'done' } }, required: ['status'] },
+    then: { type: 'bogus' } }, { status: 'ready' }), 'schema');
+  assert.equal(v({ properties: { x: { nope: 1 } } }, {}), 'schema');
+  // valid constructs must not be rejected: then/else without if, else branch,
+  // oneOf/not/additionalProperties, boolean schemas
+  assert.equal(v({ then: { required: ['c'] } }, {}), 'ok');
+  assert.equal(v({ if: { properties: { a: { const: 1 } }, required: ['a'] },
+    else: { required: ['b'] } }, { x: 1 }), 'data');
+  assert.equal(v({ oneOf: [{ type: 'string' }, { type: 'number' }] }, true), 'data');
+  assert.equal(v({ not: { type: 'string' } }, 1), 'ok');
+  assert.equal(v({ type: 'object', properties: { a: true }, additionalProperties: false }, { a: 1, b: 2 }), 'data');
+  assert.equal(v(false, 1), 'data');
+  assert.equal(v(true, 1), 'ok');
+});
+
+test('round7 invalid schema pattern never leaks the embedded secret', () => {
+  const fake = ['github', 'pat', 'FAKEFAKEFAKEFAKEFAKEFAKE'].join('_');
+  const verdict = schemaVerdict({ type: 'string', pattern: '[' + fake }, 'x');
+  assert.equal(verdict, 'schema');
+  assert.ok(!verdict.includes('FAKE'), 'verdict must be a fixed string');
+  const [b, r] = fixture();
+  b.tasks[0].title = '   ';
+  assert.notEqual(validateLive(b, r), null, 'whitespace title must fail live validation');
+  const done = fixture()[0];
+  Object.assign(done.tasks[0], { status: 'done', owner: null, leaseUntil: null,
+    confirmedBy: r.teamLead, history: [], handoff: { summary: 's', evidence: 'e', nextStep: 'n' } });
+  assert.notEqual(validateLive(done, r), null, 'ownerless/history-free done must fail live validation');
 });

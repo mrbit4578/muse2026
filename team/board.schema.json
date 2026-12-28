@@ -96,7 +96,8 @@
             ]
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "pattern": "\\S"
           },
           "confirmedBy": {
             "type": "string",
@@ -157,8 +158,25 @@
             },
             "then": {
               "required": [
-                "leaseUntil"
-              ]
+                "leaseUntil",
+                "owner",
+                "history",
+                "confirmedBy"
+              ],
+              "properties": {
+                "owner": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]+$"
+                },
+                "history": {
+                  "type": "array",
+                  "minItems": 1
+                },
+                "confirmedBy": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]+$"
+                }
+              }
             }
           },
           {
