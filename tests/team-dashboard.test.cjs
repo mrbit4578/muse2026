@@ -48,3 +48,16 @@ test('fetches live board.json with example fallback badges', () => {
   assert.ok(content.includes('Example Data (team/board.example.json)'));
 });
 
+
+test('river round2: auto-refresh, stale-live, lease expiring alerts', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /AUTO_REFRESH_MS = 60000/);
+  assert.match(content, /setInterval/);
+  assert.match(content, /sourceMode !== 'custom'/);
+  assert.match(content, /Live Data STALE/);
+  assert.match(content, /LEASE_WARN_MS = 15 \* 60 \* 1000/);
+  assert.match(content, /lease: expiring in/);
+  assert.match(content, /heartbeat soon/);
+  assert.match(content, /last-updated/);
+  assert.match(content, /Custom Data \(pasted JSON\)/);
+});

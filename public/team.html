@@ -373,7 +373,8 @@
         <h1>Team Supervision Dashboard</h1>
         <p class="subtitle">Read-only board monitor for Muse team coordination (status, leases, scope &amp; alerts)</p>
       </div>
-      <span id="data-source-badge" class="badge badge-example">Example Data (team/board.example.json)</span>
+      <span id="data-source-badge" class="badge badge-example">Loading live board…</span>
+      <span id="last-updated" class="badge">auto-refresh 60s</span>
     </header>
 
     <main>
@@ -416,9 +417,14 @@
 
       const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'blocked', 'review', 'done'];
       const ACTIVE_STATUSES = new Set(['claimed', 'in_progress', 'review']);
+      const LEASE_WATCH_STATUSES = new Set(['claimed', 'in_progress', 'review', 'blocked']);
 
       const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
       const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
+      const AUTO_REFRESH_MS = 60000;
+      const LEASE_WARN_MS = 15 * 60 * 1000;
+      let sourceMode = 'live'; // live | example | custom — auto-refresh only in live mode
+      let lastLiveAt = null;
 
       const dataSourceBadge = document.getElementById('data-source-badge');
       const statusSummaryEl = document.getElementById('status-summary');
@@ -428,6 +434,7 @@
       const jsonInputEl = document.getElementById('board-json-input');
       const loadBtn = document.getElementById('load-board-btn');
       const resetBtn = document.getElementById('reset-board-btn');
+      const lastUpdatedEl = document.getElementById('last-updated');
       const errorEl = document.getElementById('loader-error');
 
       function clearEl(el) {
@@ -474,6 +481,9 @@
         if (!Number.isFinite(ts) || ts <= nowMs) {
           return { state: 'expired', label: 'lease: expired' };
         }
+        if (ts - nowMs <= LEASE_WARN_MS) {
+          return { state: 'expiring', label: 'lease: expiring in ' + Math.max(1, Math.ceil((ts - nowMs) / 60000)) + 'm' };
+        }
         return { state: 'live', label: 'lease: live' };
       }
 
@@ -510,12 +520,17 @@
             });
           }
 
-          if (ACTIVE_STATUSES.has(t.status)) {
+          if (LEASE_WATCH_STATUSES.has(t.status)) {
             const lease = getLeaseState(t, nowMs);
             if (lease.state === 'none' || lease.state === 'expired') {
               alerts.push({
                 level: 'danger',
-                text: 'Active task ' + id + ' (' + t.status + ') has ' + lease.state + ' lease.'
+                text: 'Active task ' + id + ' (' + t.status + ') has ' + lease.state + ' lease — heartbeat or reclaim needed.'
+              });
+            } else if (lease.state === 'expiring') {
+              alerts.push({
+                level: 'warn',
+                text: 'Active task ' + id + ' (' + t.status + ') ' + lease.label + ' — heartbeat soon.'
               });
             }
           }
@@ -537,14 +552,20 @@
       }
 
       function renderBoard(board, isExample) {
+        sourceMode = isExample ? 'example' : sourceMode;
         const nowMs = Date.now();
         const agents = Array.isArray(board.agents) ? board.agents : [];
         const tasks = Array.isArray(board.tasks) ? board.tasks : [];
 
         dataSourceBadge.className = isExample ? 'badge badge-example' : 'badge badge-live-data';
         dataSourceBadge.textContent = isExample
-          ? 'Example Data (team/board.example.json)'
-          : 'Live Data (team/board.json)';
+          ? 'Example Data (team/board.example.json) — live board unavailable'
+          : (sourceMode === 'custom' ? 'Custom Data (pasted JSON)' : 'Live Data (team/board.json)');
+        if (lastUpdatedEl) {
+          lastUpdatedEl.textContent = lastLiveAt
+            ? 'updated ' + new Date(lastLiveAt).toLocaleTimeString() + ' · auto-refresh 60s'
+            : 'auto-refresh 60s';
+        }
 
         // Status summary
         clearEl(statusSummaryEl);
@@ -696,6 +717,7 @@
           showError('Malformed board JSON: "agents" and "tasks" must both be arrays.');
           return;
         }
+        sourceMode = 'custom';
         renderBoard(parsed, false);
       });
 
@@ -709,9 +731,17 @@
             throw new Error('Invalid board shape');
           }
           jsonInputEl.value = JSON.stringify(parsed, null, 2);
+          sourceMode = 'live';
+          lastLiveAt = Date.now();
           renderBoard(parsed, false);
           return;
         } catch (_err) {
+          if (lastLiveAt) {
+            // Keep last live board on screen; flag stale instead of silently swapping to example.
+            dataSourceBadge.textContent = 'Live Data STALE (team/board.json) — refresh failed';
+            if (lastUpdatedEl) lastUpdatedEl.textContent = 'stale since ' + new Date(lastLiveAt).toLocaleTimeString() + ' · retrying 60s';
+            return;
+          }
           jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
           renderBoard(EXAMPLE_BOARD, true);
         }
@@ -723,6 +753,9 @@
 
       renderBoard(EXAMPLE_BOARD, true);
       loadLiveOrFallback();
+      setInterval(function () {
+        if (sourceMode !== 'custom' && !document.hidden) loadLiveOrFallback();
+      }, AUTO_REFRESH_MS);
     }());
   </script>
 </body>
