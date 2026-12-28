@@ -18,8 +18,15 @@ test('live board.json + registry.json validate (one lead, agents match, no secre
   const leads = reg.agents.filter((a) => a.role === 'team_lead');
   assert.equal(leads.length, 1, 'exactly one team_lead in registry');
   assert.equal(reg.teamLead, leads[0].id);
-  const boardIds = new Set(board.agents.map((a) => a.id));
-  for (const a of reg.agents) assert.ok(boardIds.has(a.id), 'registry agent on board: ' + a.id);
+  const boardMap = new Map(board.agents.map((a) => [a.id, a.role]));
+  const regMap = new Map(reg.agents.map((a) => [a.id, a.role]));
+  assert.equal(boardMap.size, regMap.size, 'board and registry agent counts match');
+  for (const [id, role] of regMap) {
+    assert.equal(boardMap.get(id), role, 'registry agent id+role matches board: ' + id);
+  }
+  for (const t of board.tasks) {
+    assert.ok(t.owner === null || regMap.has(t.owner), 'task owner is null or in registry: ' + t.id);
+  }
   assert.equal(reg.rules && reg.rules.secretsInRepo, false);
   const raw = fs.readFileSync(boardPath, 'utf8') + fs.readFileSync(regPath, 'utf8');
   assert.equal(/sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}/.test(raw), false, 'no secret-like value in live files');

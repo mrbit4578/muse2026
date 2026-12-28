@@ -2,5 +2,6 @@
 # protection "Require review from Code Owners" is enabled on main).
 /team/ @mrbit4578
 /tests/team-board.test.cjs @mrbit4578
-/.github/workflows/team-ci.yml @mrbit4578
+/public/team.html @mrbit4578
+/.github/workflows/ @mrbit4578
 /.github/CODEOWNERS @mrbit4578
