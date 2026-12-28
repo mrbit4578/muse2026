@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Team Supervision Dashboard — Muse 2026</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #182032;
+      --border: #263148;
+      --text: #e6edf7;
+      --muted: #93a4bf;
+      --accent: #60a5fa;
+      --accent-2: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --purple: #a78bfa;
+      --radius: 12px;
+      --font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: radial-gradient(circle at top right, #162038 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent); }
+
+    :focus-visible {
+      outline: 2px solid var(--accent-2);
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge-example {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.12);
+      color: var(--warn);
+    }
+
+    .badge-live-data {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--ok);
+    }
+
+    .badge-lead {
+      border-color: rgba(167, 139, 250, 0.45);
+      background: rgba(167, 139, 250, 0.14);
+      color: var(--purple);
+    }
+
+    .badge-member {
+      border-color: rgba(96, 165, 250, 0.4);
+      background: rgba(96, 165, 250, 0.12);
+      color: var(--accent);
+    }
+
+    .badge-ok {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--ok);
+    }
+
+    .badge-warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.12);
+      color: var(--warn);
+    }
+
+    .badge-danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--danger);
+    }
+
+    .badge-muted {
+      color: var(--muted);
+    }
+
+    section {
+      margin-bottom: 24px;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.08rem;
+      color: var(--text);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 10px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+
+    .stat-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stat-value {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .agents-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .agent-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+    }
+
+    .alerts-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .alert-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.92rem;
+    }
+
+    .alert-warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+    }
+
+    .alert-danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.08);
+    }
+
+    .alert-ok {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.08);
+      color: var(--ok);
+    }
+
+    .tasks-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+
+    .task-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .task-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .task-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .task-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .task-block-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      word-break: break-all;
+    }
+
+    .plain-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.9rem;
+    }
+
+    .handoff-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.86rem;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.86rem;
+      resize: vertical;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+      align-items: center;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-family: var(--font);
+      font-size: 0.9rem;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--text);
+    }
+
+    button.primary {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #ffffff;
+    }
+
+    button:hover {
+      filter: brightness(1.08);
+    }
+
+    .error-banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(248, 113, 113, 0.5);
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--danger);
+      font-size: 0.9rem;
+    }
+
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Team Supervision Dashboard</h1>
+        <p class="subtitle">Read-only board monitor for Muse team coordination (status, leases, scope &amp; alerts)</p>
+      </div>
+      <span id="data-source-badge" class="badge badge-example">Example Data (team/board.example.json)</span>
+    </header>
+
+    <main>
+      <section aria-labelledby="summary-heading">
+        <h2 id="summary-heading">Status Summary</h2>
+        <div id="status-summary" class="stats-grid"></div>
+      </section>
+
+      <section aria-labelledby="alerts-heading">
+        <h2 id="alerts-heading">Supervision Alerts</h2>
+        <ul id="alerts-list" class="alerts-list"></ul>
+      </section>
+
+      <section aria-labelledby="agents-heading">
+        <h2 id="agents-heading">Agents</h2>
+        <div id="agents-list" class="agents-grid"></div>
+      </section>
+
+      <section aria-labelledby="tasks-heading">
+        <h2 id="tasks-heading">Tasks</h2>
+        <div id="tasks-list" class="tasks-grid"></div>
+      </section>
+
+      <section aria-labelledby="loader-heading" class="card">
+        <h2 id="loader-heading">Load Board JSON (Client-Side)</h2>
+        <label for="board-json-input">Paste board JSON to inspect</label>
+        <textarea id="board-json-input" spellcheck="false" placeholder='{"version":1,"agents":[...],"tasks":[...]}'></textarea>
+        <div class="controls-row">
+          <button id="load-board-btn" type="button" class="primary">Load JSON</button>
+          <button id="reset-board-btn" type="button">Reset to Example</button>
+        </div>
+        <div id="loader-error" class="error-banner hidden" role="alert"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'blocked', 'review', 'done'];
+      const ACTIVE_STATUSES = new Set(['claimed', 'in_progress', 'review']);
+
+      const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
+
+      const dataSourceBadge = document.getElementById('data-source-badge');
+      const statusSummaryEl = document.getElementById('status-summary');
+      const alertsListEl = document.getElementById('alerts-list');
+      const agentsListEl = document.getElementById('agents-list');
+      const tasksListEl = document.getElementById('tasks-list');
+      const jsonInputEl = document.getElementById('board-json-input');
+      const loadBtn = document.getElementById('load-board-btn');
+      const resetBtn = document.getElementById('reset-board-btn');
+      const errorEl = document.getElementById('loader-error');
+
+      function clearEl(el) {
+        while (el.firstChild) {
+          el.removeChild(el.firstChild);
+        }
+      }
+
+      function makeEl(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined && text !== null) el.textContent = String(text);
+        return el;
+      }
+
+      function canonicalScopeEntry(entry) {
+        if (typeof entry !== 'string') return null;
+        let s = entry.normalize('NFKC').trim().replace(/\\/g, '/');
+        if (!s || /[\0-\x1f\x7f]/.test(s) || /[*?[\]{}:]/.test(s)) return null;
+        if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
+        s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+        if (!s || s === '.') return null;
+        const rawSegments = s.split('/');
+        if (rawSegments.some((seg) => seg === '..')) return null;
+        const segments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
+        if (segments.length === 0) return null;
+        if (segments.some((seg) => /[. ]$/.test(seg))) return null;
+        return segments.join('/').toLowerCase().replace(/ß/g, 'ss');
+      }
+
+      function scopeOverlap(a, b) {
+        if (!Array.isArray(a) || a.length === 0 || !Array.isArray(b) || b.length === 0) return true;
+        const keysA = a.map(canonicalScopeEntry);
+        const keysB = b.map(canonicalScopeEntry);
+        if (keysA.includes(null) || keysB.includes(null)) return true;
+        return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
+      }
+
+      function getLeaseState(task, nowMs) {
+        if (!task || !task.leaseUntil) {
+          return { state: 'none', label: 'lease: none' };
+        }
+        const ts = Date.parse(task.leaseUntil);
+        if (!Number.isFinite(ts) || ts <= nowMs) {
+          return { state: 'expired', label: 'lease: expired' };
+        }
+        return { state: 'live', label: 'lease: live' };
+      }
+
+      function computeAlerts(board, nowMs) {
+        const alerts = [];
+        const agents = Array.isArray(board.agents) ? board.agents : [];
+        const tasks = Array.isArray(board.tasks) ? board.tasks : [];
+
+        const leadCount = agents.filter((a) => a && a.role === 'team_lead').length;
+        if (leadCount !== 1) {
+          alerts.push({
+            level: 'danger',
+            text: 'Team lead count must be exactly 1 (found ' + leadCount + ').'
+          });
+        }
+
+        const agentIds = new Set(agents.filter((a) => a && typeof a.id === 'string').map((a) => a.id));
+
+        for (const t of tasks) {
+          if (!t || typeof t !== 'object') continue;
+          const id = t.id || '(no-id)';
+
+          if (t.status === 'ready' && (t.owner === null || t.owner === undefined || t.owner === '')) {
+            alerts.push({
+              level: 'warn',
+              text: 'Task ' + id + ' is ready but unclaimed (owner: null).'
+            });
+          }
+
+          if (t.owner !== null && t.owner !== undefined && !agentIds.has(t.owner)) {
+            alerts.push({
+              level: 'danger',
+              text: 'Task ' + id + ' has unknown owner: ' + String(t.owner) + '.'
+            });
+          }
+
+          if (ACTIVE_STATUSES.has(t.status)) {
+            const lease = getLeaseState(t, nowMs);
+            if (lease.state === 'none' || lease.state === 'expired') {
+              alerts.push({
+                level: 'danger',
+                text: 'Active task ' + id + ' (' + t.status + ') has ' + lease.state + ' lease.'
+              });
+            }
+          }
+        }
+
+        const activeTasks = tasks.filter((t) => t && ACTIVE_STATUSES.has(t.status));
+        for (let i = 0; i < activeTasks.length; i += 1) {
+          for (let j = i + 1; j < activeTasks.length; j += 1) {
+            if (scopeOverlap(activeTasks[i].scope, activeTasks[j].scope)) {
+              alerts.push({
+                level: 'danger',
+                text: 'Scope overlap between active tasks ' + (activeTasks[i].id || '?') + ' and ' + (activeTasks[j].id || '?') + '.'
+              });
+            }
+          }
+        }
+
+        return alerts;
+      }
+
+      function renderBoard(board, isExample) {
+        const nowMs = Date.now();
+        const agents = Array.isArray(board.agents) ? board.agents : [];
+        const tasks = Array.isArray(board.tasks) ? board.tasks : [];
+
+        dataSourceBadge.className = isExample ? 'badge badge-example' : 'badge badge-live-data';
+        dataSourceBadge.textContent = isExample
+          ? 'Example Data (team/board.example.json)'
+          : 'Loaded Custom JSON (Read-Only)';
+
+        // Status summary
+        clearEl(statusSummaryEl);
+        const counts = {};
+        for (const s of STATUSES) counts[s] = 0;
+        for (const t of tasks) {
+          if (t && typeof t.status === 'string' && Object.prototype.hasOwnProperty.call(counts, t.status)) {
+            counts[t.status] += 1;
+          }
+        }
+        for (const s of STATUSES) {
+          const card = makeEl('div', 'stat-card');
+          card.appendChild(makeEl('div', 'stat-label', s));
+          card.appendChild(makeEl('div', 'stat-value', counts[s]));
+          statusSummaryEl.appendChild(card);
+        }
+
+        // Alerts
+        clearEl(alertsListEl);
+        const alerts = computeAlerts(board, nowMs);
+        if (alerts.length === 0) {
+          alertsListEl.appendChild(makeEl('li', 'alert-item alert-ok', 'No supervision alerts.'));
+        } else {
+          for (const a of alerts) {
+            const cls = a.level === 'danger' ? 'alert-item alert-danger' : 'alert-item alert-warn';
+            alertsListEl.appendChild(makeEl('li', cls, a.text));
+          }
+        }
+
+        // Agents
+        clearEl(agentsListEl);
+        if (agents.length === 0) {
+          agentsListEl.appendChild(makeEl('div', 'badge badge-muted', 'No agents defined'));
+        } else {
+          for (const ag of agents) {
+            const pill = makeEl('div', 'agent-pill');
+            pill.appendChild(makeEl('span', 'mono', ag && ag.id ? ag.id : '(unknown)'));
+            const role = ag && ag.role ? ag.role : 'unknown';
+            const roleCls = role === 'team_lead' ? 'badge badge-lead' : 'badge badge-member';
+            pill.appendChild(makeEl('span', roleCls, role));
+            agentsListEl.appendChild(pill);
+          }
+        }
+
+        // Tasks
+        clearEl(tasksListEl);
+        if (tasks.length === 0) {
+          tasksListEl.appendChild(makeEl('div', 'card', 'No tasks on board.'));
+        } else {
+          for (const t of tasks) {
+            if (!t || typeof t !== 'object') continue;
+            const card = makeEl('article', 'task-card');
+
+            const head = makeEl('div', 'task-head');
+            head.appendChild(makeEl('span', 'mono', t.id || '(no-id)'));
+            const statusCls = t.status === 'done'
+              ? 'badge badge-ok'
+              : t.status === 'blocked'
+                ? 'badge badge-danger'
+                : 'badge';
+            head.appendChild(makeEl('span', statusCls, t.status || 'unknown'));
+            card.appendChild(head);
+
+            card.appendChild(makeEl('h3', 'task-title', t.title || '(untitled)'));
+
+            const meta = makeEl('div', 'task-meta');
+            meta.appendChild(makeEl('span', 'badge badge-muted', 'project: ' + (t.project || 'none')));
+            const ownerLabel = t.owner === null || t.owner === undefined ? 'unclaimed' : t.owner;
+            meta.appendChild(makeEl('span', t.owner ? 'badge badge-member' : 'badge badge-warn', 'owner: ' + ownerLabel));
+            const lease = getLeaseState(t, nowMs);
+            const leaseCls = lease.state === 'live'
+              ? 'badge badge-ok'
+              : lease.state === 'expired'
+                ? 'badge badge-danger'
+                : 'badge badge-muted';
+            meta.appendChild(makeEl('span', leaseCls, lease.label));
+            const historyCount = Array.isArray(t.history) ? t.history.length : 0;
+            meta.appendChild(makeEl('span', 'badge badge-muted', 'history: ' + historyCount));
+            card.appendChild(meta);
+
+            const scopeWrap = makeEl('div');
+            scopeWrap.appendChild(makeEl('div', 'task-block-label', 'Scope'));
+            const scopeChips = makeEl('div', 'chip-list');
+            const scopeList = Array.isArray(t.scope) ? t.scope : [];
+            if (scopeList.length === 0) {
+              scopeChips.appendChild(makeEl('span', 'chip', '(empty)'));
+            } else {
+              for (const s of scopeList) {
+                scopeChips.appendChild(makeEl('span', 'chip', s));
+              }
+            }
+            scopeWrap.appendChild(scopeChips);
+            card.appendChild(scopeWrap);
+
+            if (Array.isArray(t.acceptance) && t.acceptance.length > 0) {
+              const accWrap = makeEl('div');
+              accWrap.appendChild(makeEl('div', 'task-block-label', 'Acceptance'));
+              const ul = makeEl('ul', 'plain-list');
+              for (const item of t.acceptance) {
+                ul.appendChild(makeEl('li', null, item));
+              }
+              accWrap.appendChild(ul);
+              card.appendChild(accWrap);
+            }
+
+            if (t.handoff && typeof t.handoff === 'object') {
+              const hoWrap = makeEl('div', 'handoff-box');
+              hoWrap.appendChild(makeEl('div', 'task-block-label', 'Handoff / Evidence'));
+              if (t.handoff.summary) hoWrap.appendChild(makeEl('div', null, 'Summary: ' + t.handoff.summary));
+              if (t.handoff.evidence) hoWrap.appendChild(makeEl('div', null, 'Evidence: ' + t.handoff.evidence));
+              if (t.handoff.nextStep) hoWrap.appendChild(makeEl('div', null, 'Next: ' + t.handoff.nextStep));
+              card.appendChild(hoWrap);
+            }
+
+            tasksListEl.appendChild(card);
+          }
+        }
+      }
+
+      function showError(msg) {
+        errorEl.textContent = msg;
+        errorEl.classList.remove('hidden');
+      }
+
+      function clearError() {
+        errorEl.textContent = '';
+        errorEl.classList.add('hidden');
+      }
+
+      loadBtn.addEventListener('click', function () {
+        clearError();
+        const raw = jsonInputEl.value.trim();
+        if (!raw) {
+          showError('Please paste a board JSON object before loading.');
+          return;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (err) {
+          showError('Invalid JSON: ' + (err && err.message ? err.message : 'parse error'));
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          showError('Board JSON must be a non-null JSON object.');
+          return;
+        }
+        if (!Array.isArray(parsed.agents) || !Array.isArray(parsed.tasks)) {
+          showError('Malformed board JSON: "agents" and "tasks" must both be arrays.');
+          return;
+        }
+        renderBoard(parsed, false);
+      });
+
+      resetBtn.addEventListener('click', function () {
+        clearError();
+        jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
+        renderBoard(EXAMPLE_BOARD, true);
+      });
+
+      jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
+      renderBoard(EXAMPLE_BOARD, true);
+    }());
+  </script>
+</body>
+</html>
