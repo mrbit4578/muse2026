@@ -74,3 +74,24 @@ test('hardening: in-flight guard, AbortController timeout, and malformed/alert c
   assert.match(content, /without complete handoff/);
 });
 
+
+test('river round3: no fake Live label (explicit mode, generation race guard, stale not green)', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /function renderBoard\(board, mode\)/);
+  assert.match(content, /renderBoard\(EXAMPLE_BOARD, 'example'\)/);
+  assert.match(content, /renderBoard\(parsed, 'custom'\)/);
+  assert.match(content, /renderBoard\(parsed, 'live'\)/);
+  assert.match(content, /fetchGeneration \+= 1/);
+  assert.match(content, /generation !== fetchGeneration \|\| sourceMode === 'custom'/);
+  assert.match(content, /not live yet/);
+  assert.doesNotMatch(content, /renderBoard\([^,]+, (true|false)\)/);
+});
+
+test('river round3: lease alerts mirror board.cjs (review never expires, blocked not reclaimable)', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /review never expires, waits on lead/);
+  assert.match(content, /lease: awaiting lead/);
+  assert.match(content, /blocked is not reclaimable/);
+  assert.match(content, /lease: invalid/);
+  assert.match(content, /activeTasks\[i\]\.owner !== activeTasks\[j\]\.owner/);
+});
