@@ -37,7 +37,12 @@ test('no secret-like values in team/, .github/, public/team.html, team tests', (
   ];
   const teamHtml = path.join(root, 'public', 'team.html');
   if (fs.existsSync(teamHtml)) files.push(teamHtml);
-  assert.ok(files.length > 0, 'secret scan found no files — scan scope broken');
+  const pkgJson = path.join(root, 'package.json');
+  if (fs.existsSync(pkgJson)) files.push(pkgJson);
+  const relFiles = new Set(files.map((f) => path.relative(root, f).replace(/\\/g, '/')));
+  for (const req of ['team/board.json', 'team/registry.json', '.github/workflows/team-ci.yml', 'package.json']) {
+    assert.ok(relFiles.has(req), 'secret scan scope missing required file: ' + req);
+  }
   const self = __filename;
   const bad = [];
   for (const f of files) {
@@ -46,4 +51,19 @@ test('no secret-like values in team/, .github/, public/team.html, team tests', (
     if (PATTERNS.some((p) => p.test(s))) bad.push(path.relative(root, f));
   }
   assert.deepEqual(bad, [], 'secret-like pattern in: ' + bad.join(', '));
+});
+
+test('workflow-deletion/weakening gate and CODEOWNERS coverage', () => {
+  const wfPath = path.join(root, '.github', 'workflows', 'team-ci.yml');
+  assert.equal(fs.existsSync(wfPath), true, 'team-ci.yml must exist');
+  const wf = fs.readFileSync(wfPath, 'utf8');
+  assert.match(wf, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(wf, /node --test tests\/team-\*\.test\.cjs/);
+
+  const coPath = path.join(root, '.github', 'CODEOWNERS');
+  assert.equal(fs.existsSync(coPath), true, 'CODEOWNERS must exist');
+  const co = fs.readFileSync(coPath, 'utf8');
+  for (const entry of ['/team/', '/tests/team-*.test.cjs', '/public/team.html', '/.github/workflows/']) {
+    assert.ok(co.includes(entry), 'CODEOWNERS missing entry: ' + entry);
+  }
 });
