@@ -70,6 +70,7 @@ test('no secret-like values in team scope', () => {
 test('workflow and package commands are exact structural allowlists', () => {
   const text = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8');
   assert.ok(workflowOk(text), 'workflow structural gate failed (content withheld)');
+  assert.ok(workflowOk(text.replace(/\n/g, '\r\n')), 'workflowOk must normalize CRLF');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.ok(packageOk(pkg), 'package gate commands invalid');
 });
