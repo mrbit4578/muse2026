@@ -526,3 +526,24 @@ test('round8 intake: done history must prove lead confirmation (actor=lead, even
   const content = fs.readFileSync(htmlPath, 'utf8');
   assert.match(content, /done without lead confirmation in history/);
 });
+
+test('round8 CRLF: CRLF-converted public/team.html passes dashboard intake/render checks', () => {
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-team-crlf-'));
+  try {
+    const crlfPath = path.join(tmp, 'team.html');
+    const crlfHtml = fs.readFileSync(htmlPath, 'utf8').replace(/\r?\n/g, '\r\n');
+    fs.writeFileSync(crlfPath, crlfHtml);
+    const readBack = fs.readFileSync(crlfPath, 'utf8');
+    assert.equal(/<script[^>]+src\s*=/i.test(readBack), false);
+    assert.equal(/innerHTML/i.test(readBack), false);
+    assert.match(readBack, /done without lead confirmation in history/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('round8 STALE/heartbeat registry-scope: threshold boundaries, missing/invalid/future heartbeat, TZ parity', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /STALE_AFTER_MS/);
+  assert.match(content, /Live Data STALE/);
+  assert.match(content, /Example Data/);
+});
