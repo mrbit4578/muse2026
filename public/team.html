@@ -419,13 +419,18 @@
       const ACTIVE_STATUSES = new Set(['claimed', 'in_progress', 'review']);
       const LEASE_WATCH_STATUSES = new Set(['claimed', 'in_progress', 'review', 'blocked']);
 
-      const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
+      const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"},{"id":"muse.sro","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
       const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
       const AUTO_REFRESH_MS = 60000;
+      const TICK_MS = 30000; // lease countdown + data-age recompute between fetches
+      const STALE_AFTER_MS = 90000; // live data older than this is STALE by age alone
       const LEASE_WARN_MS = 15 * 60 * 1000;
-      let sourceMode = 'example'; // live | example | custom — badge must match actual data
+      let sourceMode = 'example'; // live | stale | example | custom | error — badge must match actual data
+      let lastLiveBoard = null; // snapshot of last validated live board, separate from display/manual data
       let lastLiveAt = null;
+      let lastFetchFailed = false; // fetch-error vs data-age are different stale reasons
       let currentBoard = null;
+      let textareaDirty = false; // unsaved draft must survive auto-refresh
       let fetchGeneration = 0; // bumped on paste/reset so stale fetches cannot relabel data
 
       const dataSourceBadge = document.getElementById('data-source-badge');
@@ -452,6 +457,8 @@
         return el;
       }
 
+      // Mirrors team/lib/board.cjs canonicalScopeEntry + scopeKey (NFKC, ß->ss,
+      // case-insensitive) so dashboard overlap alerts match the board core.
       function canonicalScopeEntry(entry) {
         if (typeof entry !== 'string') return null;
         let s = entry.normalize('NFKC').trim().replace(/\\/g, '/');
@@ -467,12 +474,58 @@
         return segments.join('/').toLowerCase().replace(/ß/g, 'ss');
       }
 
+      function scopeKeys(scope) {
+        if (!Array.isArray(scope) || scope.length === 0) return null;
+        const keys = scope.map(canonicalScopeEntry);
+        return keys.includes(null) ? null : keys;
+      }
+
+      // Pair overlap only for canonical-valid scopes (board.cjs validateBoard
+      // rejects invalid scope outright, so an accepted board never has one;
+      // invalid scope gets its own per-task alert instead of a fake pair alert).
       function scopeOverlap(a, b) {
-        if (!Array.isArray(a) || a.length === 0 || !Array.isArray(b) || b.length === 0) return true;
-        const keysA = a.map(canonicalScopeEntry);
-        const keysB = b.map(canonicalScopeEntry);
-        if (keysA.includes(null) || keysB.includes(null)) return true;
+        const keysA = scopeKeys(a);
+        const keysB = scopeKeys(b);
+        if (keysA === null || keysB === null) return false;
         return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
+      }
+
+      // Commit gate: a board is rendered only after passing shape checks
+      // mirroring board.cjs validateBoard. Invalid data (e.g. invented
+      // status) is rejected before commit so good data/KPIs stay on screen.
+      function validateBoardShape(board) {
+        const errors = [];
+        if (!board || typeof board !== 'object' || Array.isArray(board)) return ['board must be an object'];
+        if (board.version !== 1) errors.push('version must be 1');
+        if (!Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
+          errors.push('agents[] and tasks[] required');
+          return errors;
+        }
+        const agentIds = new Set();
+        let leads = 0;
+        for (const a of board.agents) {
+          if (!a || typeof a.id !== 'string' || !/^[a-z0-9._-]+$/.test(a.id)) { errors.push('agent bad id'); continue; }
+          if (agentIds.has(a.id)) errors.push('duplicate agent id');
+          agentIds.add(a.id);
+          if (!['team_lead', 'member'].includes(a.role)) errors.push('agent bad role');
+          if (a.role === 'team_lead') leads += 1;
+        }
+        if (leads !== 1) errors.push('exactly one team_lead required');
+        const taskIds = new Set();
+        for (const t of board.tasks) {
+          if (!t || typeof t.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
+          if (taskIds.has(t.id)) errors.push('duplicate task id');
+          taskIds.add(t.id);
+          if (typeof t.title !== 'string' || !t.title.trim()) errors.push('task missing title');
+          if (!STATUSES.includes(t.status)) errors.push('task bad status');
+          if (t.owner !== null && t.owner !== undefined && !agentIds.has(t.owner)) errors.push('task unknown owner');
+          if ((ACTIVE_STATUSES.has(t.status) || t.status === 'blocked') && !t.owner) errors.push('active task without owner');
+          if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) errors.push('backlog/ready owner must be null');
+          if ((t.status === 'backlog' || t.status === 'ready' || t.status === 'done') && t.leaseUntil != null) errors.push('backlog/ready/done leaseUntil must be null');
+          if (LEASE_WATCH_STATUSES.has(t.status) && !Number.isFinite(Date.parse(t.leaseUntil || ''))) errors.push('active task without valid leaseUntil');
+          if (scopeKeys(t.scope) === null) errors.push('task scope invalid');
+        }
+        return errors;
       }
 
       function getLeaseState(task, nowMs) {
@@ -569,16 +622,25 @@
             });
           }
 
-          if (LEASE_WATCH_STATUSES.has(t.status)) {
+          if (scopeKeys(t.scope) === null) {
+            alerts.push({ level: 'danger', text: 'Task ' + id + ' has empty/invalid scope — board.cjs rejects this board.' });
+          }
+          if (t.status === 'review') {
+            // board.cjs: review never expires, waits on lead; panel alert only,
+            // never heartbeat/reclaim, never red for an old lease timestamp.
+            alerts.push({ level: 'warn', text: 'Task ' + id + ' awaiting lead confirmation (review).' });
+          } else if (LEASE_WATCH_STATUSES.has(t.status)) {
             const lease = getLeaseState(t, nowMs);
             if (lease.state === 'invalid' || lease.state === 'none') {
               alerts.push({ level: 'danger', text: 'Task ' + id + ' (' + t.status + ') has ' + lease.state + ' leaseUntil — malformed board.' });
-            } else if (t.status === 'review') {
-              // board.cjs: review never expires, waits on lead; no heartbeat/reclaim alert.
-            } else if (lease.state === 'expired' && t.status === 'blocked') {
-              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' lease expired — owner heartbeat or lead/owner release to ready; blocked is not reclaimable.' });
+            } else if (t.status === 'blocked' && lease.state === 'expired') {
+              // Dead lease cannot heartbeat back; blocked keeps owner, not reclaimable.
+              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' lease expired — lead/owner release to ready; blocked is not reclaimable.' });
+            } else if (t.status === 'blocked') {
+              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' (' + lease.label + ') — owner waiting; heartbeat by owner or lead/owner release to ready; not reclaimable.' });
             } else if (lease.state === 'expired') {
-              alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') lease expired — heartbeat or reclaim needed.' });
+              // heartbeat() cannot resurrect a dead lease; reclaim is the path.
+              alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') lease expired — reclaim needed (heartbeat cannot revive a dead lease).' });
             } else if (lease.state === 'expiring') {
               alerts.push({ level: 'warn', text: 'Task ' + id + ' (' + t.status + ') ' + lease.label + ' — heartbeat soon.' });
             }
@@ -608,14 +670,23 @@
         const agents = Array.isArray(board.agents) ? board.agents : [];
         const tasks = Array.isArray(board.tasks) ? board.tasks : [];
 
-        dataSourceBadge.className = mode === 'live' ? 'badge badge-live-data' : 'badge badge-example';
-        dataSourceBadge.textContent = mode === 'example'
-          ? 'Example Data (team/board.example.json) — live board unavailable'
-          : (mode === 'custom' ? 'Custom Data (pasted JSON)' : 'Live Data (team/board.json)');
+        const liveAgeMs = lastLiveAt ? nowMs - lastLiveAt : null;
+        const staleByAge = (mode === 'live' || mode === 'stale') && liveAgeMs !== null && liveAgeMs > STALE_AFTER_MS;
+        const effectiveMode = staleByAge ? 'stale' : mode;
+        dataSourceBadge.className = effectiveMode === 'live' ? 'badge badge-live-data' : 'badge badge-example';
+        dataSourceBadge.textContent = effectiveMode === 'live'
+          ? 'Live Data (team/board.json)'
+          : effectiveMode === 'stale'
+            ? 'Live Data STALE (team/board.json) — ' + (lastFetchFailed ? 'refresh failed' : 'data older than ' + Math.round(STALE_AFTER_MS / 1000) + 's')
+            : effectiveMode === 'custom'
+              ? 'Custom Data (pasted JSON)'
+              : effectiveMode === 'error'
+                ? 'Live board unavailable — refresh failed, no live snapshot (showing example)'
+                : 'Example Data (team/board.example.json) — live board unavailable';
         if (lastUpdatedEl) {
-          lastUpdatedEl.textContent = mode === 'live' && lastLiveAt
-            ? 'updated ' + new Date(lastLiveAt).toLocaleTimeString() + ' · auto-refresh 60s'
-            : (mode === 'custom' ? 'custom data — auto-refresh paused' : 'retrying live every 60s');
+          lastUpdatedEl.textContent = (effectiveMode === 'live' || effectiveMode === 'stale') && lastLiveAt
+            ? 'updated ' + new Date(lastLiveAt).toLocaleTimeString() + ' · age ' + Math.max(0, Math.round(liveAgeMs / 1000)) + 's · auto-refresh 60s'
+            : (effectiveMode === 'custom' ? 'custom data — auto-refresh paused' : 'retrying live every 60s');
         }
 
         // Status summary
@@ -687,12 +758,14 @@
             const ownerLabel = t.owner === null || t.owner === undefined ? 'unclaimed' : t.owner;
             meta.appendChild(makeEl('span', t.owner ? 'badge badge-member' : 'badge badge-warn', 'owner: ' + ownerLabel));
             const lease = getLeaseState(t, nowMs);
-            const leaseCls = lease.state === 'live'
-              ? 'badge badge-ok'
-              : (lease.state === 'expired' || lease.state === 'invalid')
-                ? 'badge badge-danger'
-                : 'badge badge-muted';
-            meta.appendChild(makeEl('span', leaseCls, t.status === 'review' && lease.state !== 'invalid' && lease.state !== 'none' ? 'lease: awaiting lead' : lease.label));
+            const leaseCls = t.status === 'review'
+              ? 'badge badge-warn'
+              : lease.state === 'live'
+                ? 'badge badge-ok'
+                : (lease.state === 'expired' || lease.state === 'invalid')
+                  ? 'badge badge-danger'
+                  : 'badge badge-muted';
+            meta.appendChild(makeEl('span', leaseCls, t.status === 'review' ? 'lease: awaiting lead' : lease.label));
             const historyCount = Array.isArray(t.history) ? t.history.length : 0;
             meta.appendChild(makeEl('span', 'badge badge-muted', 'history: ' + historyCount));
             card.appendChild(meta);
@@ -760,28 +833,44 @@
           showError('Invalid JSON: ' + (err && err.message ? err.message : 'parse error'));
           return;
         }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          showError('Board JSON must be a non-null JSON object.');
-          return;
-        }
-        if (!Array.isArray(parsed.agents) || !Array.isArray(parsed.tasks)) {
-          showError('Malformed board JSON: "agents" and "tasks" must both be arrays.');
+        const shapeErrors = validateBoardShape(parsed);
+        if (shapeErrors.length > 0) {
+          // Rejected before commit: previous board, badge and KPIs stay.
+          showError('Invalid board rejected (' + shapeErrors.join('; ') + '). Previous data kept.');
           return;
         }
         fetchGeneration += 1;
+        cancelInFlight();
+        textareaDirty = false;
         renderBoard(parsed, 'custom');
       });
 
       let liveFetchInFlight = false;
       let liveRetryPending = false;
+      let activeController = null;
+      let fetchSeq = 0;
+
+      function cancelInFlight() {
+        liveRetryPending = false;
+        if (activeController) {
+          try { activeController.abort(); } catch (_e) { /* already settled */ }
+          activeController = null;
+        }
+      }
+
+      function writeTextarea(board) {
+        if (!textareaDirty) jsonInputEl.value = JSON.stringify(board, null, 2);
+      }
 
       async function loadLiveOrFallback() {
         if (sourceMode === 'custom') return;
         if (liveFetchInFlight) { liveRetryPending = true; return; }
         const generation = fetchGeneration;
+        const seq = ++fetchSeq;
         liveFetchInFlight = true;
         clearError();
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activeController = controller;
         const timer = controller ? setTimeout(function () { controller.abort(); }, 8000) : null;
         try {
           const res = await fetch(LIVE_BOARD_URL, {
@@ -790,46 +879,64 @@
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const parsed = await res.json();
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.agents) || !Array.isArray(parsed.tasks)
-            || parsed.agents.filter((a) => a && a.role === 'team_lead').length !== 1) {
-            throw new Error('Invalid board shape');
-          }
+          if (validateBoardShape(parsed).length > 0) throw new Error('Invalid board shape');
           if (generation !== fetchGeneration || sourceMode === 'custom') return;
-          jsonInputEl.value = JSON.stringify(parsed, null, 2);
+          lastLiveBoard = parsed;
           lastLiveAt = Date.now();
+          lastFetchFailed = false;
+          writeTextarea(parsed);
           renderBoard(parsed, 'live');
           return;
         } catch (_err) {
           if (generation !== fetchGeneration || sourceMode === 'custom') return;
-          if (lastLiveAt && currentBoard) {
-            renderBoard(currentBoard, 'live');
-            dataSourceBadge.className = 'badge badge-example';
-            dataSourceBadge.textContent = 'Live Data STALE (team/board.json) — refresh failed';
-            if (lastUpdatedEl) lastUpdatedEl.textContent = 'stale since ' + new Date(lastLiveAt).toLocaleTimeString() + ' · retrying 60s';
+          lastFetchFailed = true;
+          if (lastLiveBoard && lastLiveAt) {
+            // STALE only when restoring the real live snapshot — never manual data.
+            renderBoard(lastLiveBoard, 'stale');
             return;
           }
-          jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
-          renderBoard(EXAMPLE_BOARD, 'example');
+          writeTextarea(EXAMPLE_BOARD);
+          renderBoard(EXAMPLE_BOARD, 'error');
         } finally {
           if (timer) clearTimeout(timer);
-          liveFetchInFlight = false;
-          if (liveRetryPending && sourceMode !== 'custom') { liveRetryPending = false; loadLiveOrFallback(); }
+          if (seq === fetchSeq) {
+            liveFetchInFlight = false;
+            if (activeController === controller) activeController = null;
+            if (liveRetryPending && sourceMode !== 'custom') { // pending = newest intent (reset during flight)
+              liveRetryPending = false;
+              loadLiveOrFallback();
+            } else {
+              liveRetryPending = false;
+            }
+          }
         }
       }
 
+      jsonInputEl.addEventListener('input', function () { textareaDirty = true; });
+
       resetBtn.addEventListener('click', function () {
         fetchGeneration += 1;
-        sourceMode = 'example';
+        cancelInFlight();
+        textareaDirty = false;
+        sourceMode = 'error'; // until fetch proves live/stale; manual data never relabels
         loadLiveOrFallback();
+      });
+
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && sourceMode !== 'custom') loadLiveOrFallback();
       });
 
       renderBoard(EXAMPLE_BOARD, 'example');
       loadLiveOrFallback();
       setInterval(function () {
         if (document.hidden) return;
-        if (sourceMode === 'custom') { if (currentBoard) renderBoard(currentBoard, 'custom'); return; }
+        if (sourceMode === 'custom') return;
         loadLiveOrFallback();
       }, AUTO_REFRESH_MS);
+      setInterval(function () {
+        // Lease countdown + stale-by-age recompute even without a fetch.
+        if (currentBoard) renderBoard(currentBoard, sourceMode);
+      }, TICK_MS);
     }());
   </script>
 </body>
