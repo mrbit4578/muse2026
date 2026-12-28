@@ -40,3 +40,11 @@ test('has no external script src and no innerHTML usage', () => {
   assert.equal(/<script[^>]+src\s*=/i.test(content), false);
   assert.equal(/innerHTML/i.test(content), false);
 });
+
+test('fetches live board.json with example fallback badges', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.ok(content.includes('https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json'));
+  assert.ok(content.includes('Live Data (team/board.json)'));
+  assert.ok(content.includes('Example Data (team/board.example.json)'));
+});
+

@@ -418,6 +418,7 @@
       const ACTIVE_STATUSES = new Set(['claimed', 'in_progress', 'review']);
 
       const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
+      const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
 
       const dataSourceBadge = document.getElementById('data-source-badge');
       const statusSummaryEl = document.getElementById('status-summary');
@@ -543,7 +544,7 @@
         dataSourceBadge.className = isExample ? 'badge badge-example' : 'badge badge-live-data';
         dataSourceBadge.textContent = isExample
           ? 'Example Data (team/board.example.json)'
-          : 'Loaded Custom JSON (Read-Only)';
+          : 'Live Data (team/board.json)';
 
         // Status summary
         clearEl(statusSummaryEl);
@@ -698,14 +699,30 @@
         renderBoard(parsed, false);
       });
 
-      resetBtn.addEventListener('click', function () {
+      async function loadLiveOrFallback() {
         clearError();
-        jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
-        renderBoard(EXAMPLE_BOARD, true);
+        try {
+          const res = await fetch(LIVE_BOARD_URL, { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const parsed = await res.json();
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.agents) || !Array.isArray(parsed.tasks)) {
+            throw new Error('Invalid board shape');
+          }
+          jsonInputEl.value = JSON.stringify(parsed, null, 2);
+          renderBoard(parsed, false);
+          return;
+        } catch (_err) {
+          jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
+          renderBoard(EXAMPLE_BOARD, true);
+        }
+      }
+
+      resetBtn.addEventListener('click', function () {
+        loadLiveOrFallback();
       });
 
-      jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
       renderBoard(EXAMPLE_BOARD, true);
+      loadLiveOrFallback();
     }());
   </script>
 </body>
