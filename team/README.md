@@ -39,8 +39,10 @@ kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
    Claim chỉ từ `ready` (hoặc reclaim lease hết hạn), claim lại bởi chính owner
    khi lease còn sống là idempotent; `owner: null` nghĩa là chưa ai nhận.
    Scope phải là đường dẫn tương đối trong repo (không tuyệt đối/`..`/wildcard),
-   so khớp trên dạng canonical (`./team//lib/` ≡ `team/lib`, không phân biệt
-   hoa thường, kể cả dạng fullwidth/alias Windows như `team./lib`).
+   so khớp trên dạng canonical NFC (`./team//lib/` ≡ `team/lib`, không phân biệt
+   hoa thường; không fold ß->ss/fullwidth vì đó là file khác trên đĩa,
+   alias Windows như `team./lib` bị từ chối). Scope lưu trên board live
+   phải đã ở dạng canonical (`./team/lib` bị CI từ chối).
    Scope rỗng/sai định dạng coi như **giao với mọi scope** (fail-closed),
    không bao giờ coi như "không đụng ai". Xung đột scope có sẵn giữa hai
    task khác không chặn claim task `ready` không liên quan.
@@ -77,3 +79,14 @@ CI gate: `.github/workflows/team-ci.yml` chạy test trên + validate
 mỗi PR/push chạm `team/**`. `.github/CODEOWNERS` gán owner review cho
 `team/`, test và workflow — cưỡng chế khi bật branch protection
 "Require review from Code Owners" + required check `team-ci` trên `main`.
+
+## Governance — quyết định của lead/owner (không tự cấu hình)
+
+Các mục sau chỉ mese.mrbit (team_lead) / hay (owner) quyết và thực thi,
+agent không tự bật/đổi: branch protection `main` (required check
+`team-ci`, Require review from Code Owners), reviewer thứ hai để
+CODEOWNERS cưỡng chế được (tác giả không tự approve), phân loại/xoay
+credential nếu nghi lộ, và repo public/private (private sẽ làm dashboard
+fetch raw `team/board.json` hỏng). Thứ tự merge khuyến nghị: PR CI/board
+live trước, dashboard sau; dashboard test là file bắt buộc sau khi land
+(xóa `public/team.html` + test của nó sẽ làm gate đỏ).

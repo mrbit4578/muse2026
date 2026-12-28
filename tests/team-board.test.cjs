@@ -278,8 +278,9 @@ test('BLOCKER Gemini: scopeOverlap fails closed, case/alias forms collide', () =
     assert.equal(scopeOverlap(['docs'], bad), true, JSON.stringify(bad));
   }
   assert.equal(scopeOverlap(['TEAM/LIB'], ['team/lib/x']), true); // case
-  assert.equal(scopeOverlap(['ＴＥＡＭ/lib'], ['team/lib']), true); // fullwidth NFKC
-  assert.equal(scopeOverlap(['straße'], ['STRASSE/x']), true); // ß casefold
+  assert.equal(scopeOverlap(['ＴＥＡＭ/lib'], ['team/lib']), false); // NFC: fullwidth is a different path
+  assert.equal(scopeOverlap(['straße.md'], ['strasse.md']), false); // no ß->ss fold: different files
+  assert.equal(scopeOverlap(['STRASSE.md'], ['strasse.md']), true); // case-insensitive
   assert.equal(canonicalScopeEntry('team./lib'), null); // Windows trailing dot
   assert.equal(canonicalScopeEntry('team /lib'), null); // Windows trailing space
   assert.equal(canonicalScopeEntry('team/lib:ads'), null); // ADS colon
