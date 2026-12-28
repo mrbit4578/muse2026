@@ -16,6 +16,7 @@ const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done'
 const ACTIVE = new Set(['claimed', 'in_progress', 'review']);
 const CLAIMABLE = new Set(['ready']); // + expired claimed/in_progress (reclaim)
 const AGENT_ID = /^[a-z0-9._-]+$/;
+const HISTORY_EVENTS = new Set(['claim', 'reclaim', 'claimed', 'in_progress', 'blocked', 'ready', 'review', 'done']);
 
 /**
  * Canonical form of one scope entry, preserving case for display.
@@ -183,7 +184,22 @@ function validateBoard(board, now = Date.now()) {
         else seen.add(key);
       }
     }
-    if (t.history !== undefined && !Array.isArray(t.history)) errors.push(`task ${t.id}: history must be an array`);
+    if (t.history !== undefined && !Array.isArray(t.history)) {
+      errors.push(`task ${t.id}: history must be an array`);
+    } else if (Array.isArray(t.history)) {
+      let previousAt = -Infinity;
+      for (const h of t.history) {
+        if (!h || typeof h !== 'object' || Array.isArray(h)
+          || !HISTORY_EVENTS.has(h.event) || !agentIds.has(h.by)
+          || !Number.isFinite(parseRfc3339(h.at))) {
+          errors.push(`task ${t.id}: history event must have valid at/by/event`);
+          break;
+        }
+        const at = parseRfc3339(h.at);
+        if (at < previousAt) { errors.push(`task ${t.id}: history events out of order`); break; }
+        previousAt = at;
+      }
+    }
     if (t.handoff !== undefined && (t.handoff === null || typeof t.handoff !== 'object' || Array.isArray(t.handoff))) {
       errors.push(`task ${t.id}: handoff must be an object`);
     } else if (t.handoff !== undefined) {
@@ -202,11 +218,34 @@ function validateBoard(board, now = Date.now()) {
     // it always carries its owner and a non-empty history. Ownerless or
     // history-free done is fabricated state, however valid the handoff.
     if (t.status === 'done' && !t.owner) errors.push(`task ${t.id}: done without owner (owner is null)`);
-    if (t.status === 'done' && (!Array.isArray(t.history) || t.history.length === 0)) {
-      errors.push(`task ${t.id}: done without history`);
-    }
-    if (t.status === 'done' && t.confirmedBy !== leadId) {
-      errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+    if (t.status === 'done') {
+      const history = Array.isArray(t.history) ? t.history : [];
+      const final = history[history.length - 1];
+      const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
+      const review = reviewIndex >= 0 ? history[reviewIndex] : null;
+      const claimed = history.slice(0, Math.max(reviewIndex, 0)).some((h) => h
+        && (h.event === 'claim' || h.event === 'reclaim' || h.event === 'claimed')
+        && h.by === t.owner);
+      if (!history.length) errors.push(`task ${t.id}: done without history`);
+      if (!final || final.event !== 'done' || final.by !== leadId
+        || !Number.isFinite(parseRfc3339(final.at))) {
+        errors.push(`task ${t.id}: done history must end with lead confirmation`);
+      }
+      if (!review || review.by !== t.owner || !claimed) {
+        errors.push(`task ${t.id}: done history must show owner claim then review`);
+      }
+      if (t.confirmedBy !== leadId) {
+        errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+      }
+      if (!Number.isFinite(parseRfc3339(t.confirmedAt))
+        || !final || parseRfc3339(t.confirmedAt) !== parseRfc3339(final.at)) {
+        errors.push(`task ${t.id}: confirmedAt must match final done history event`);
+      }
+      if (t.selfConfirmed !== (t.owner === leadId)) {
+        errors.push(`task ${t.id}: selfConfirmed must match owner/team_lead`);
+      }
+    } else if (t.confirmedBy !== undefined || t.confirmedAt !== undefined || t.selfConfirmed !== undefined) {
+      errors.push(`task ${t.id}: confirmation fields are only valid when done`);
     }
   }
   // Scope conflicts count only between live (unexpired) active tasks of

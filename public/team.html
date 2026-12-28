@@ -421,9 +421,10 @@
 
       const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"},{"id":"muse.sro","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
       const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
+      const LIVE_REGISTRY_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/registry.json';
       const AUTO_REFRESH_MS = 60000;
       const REFRESH_COALESCE_MS = 1000; // one automatic fetch for a visibility/timer burst
-      const TICK_MS = 30000; // lease countdown + data-age recompute between fetches
+      const TICK_MS = 5000; // lease countdown + data-age recompute between fetches
       const STALE_AFTER_MS = 90000; // live data older than this is STALE by age alone
       const LEASE_WARN_MS = 15 * 60 * 1000;
       let sourceMode = 'example'; // live | stale | example | custom | error — badge must match actual data
@@ -473,12 +474,12 @@
         const segments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
         if (segments.length === 0) return null;
         if (segments.some((seg) => /[. ]$/.test(seg))) return null;
-        return segments.join('/').toLowerCase();
+        return segments.join('/');
       }
 
       function scopeKeys(scope) {
         if (!Array.isArray(scope) || scope.length === 0) return null;
-        const keys = scope.map(canonicalScopeEntry);
+        const keys = scope.map((entry) => { const c = canonicalScopeEntry(entry); return c === null ? null : c.toLowerCase(); });
         return keys.includes(null) ? null : keys;
       }
 
@@ -556,9 +557,22 @@
           if (t.confirmedAt !== undefined && !Number.isFinite(parseRfc3339(t.confirmedAt))) errors.push('confirmedAt must be RFC3339 with Z/offset');
           if (t.confirmedBy !== undefined && (typeof t.confirmedBy !== 'string' || !/^[a-z0-9._-]+$/.test(t.confirmedBy))) errors.push('confirmedBy must be an agent id');
           if (t.selfConfirmed !== undefined && typeof t.selfConfirmed !== 'boolean') errors.push('selfConfirmed must be boolean');
-          if (t.project !== undefined && typeof t.project !== 'string') errors.push('project must be a string');
+          if (t.project !== undefined && (typeof t.project !== 'string' || !/^[a-z0-9._-]+$/.test(t.project))) errors.push('project must be a registry project id');
           if (t.acceptance !== undefined && (!Array.isArray(t.acceptance) || t.acceptance.some((x) => typeof x !== 'string'))) errors.push('acceptance must be string[]');
           if (t.history !== undefined && !Array.isArray(t.history)) errors.push('history must be an array');
+          else if (Array.isArray(t.history)) {
+            let previousAt = -Infinity;
+            for (const h of t.history) {
+              if (!h || typeof h !== 'object' || Array.isArray(h)
+                || !['claim','reclaim','claimed','in_progress','blocked','ready','review','done'].includes(h.event)
+                || !agentIds.has(h.by) || !Number.isFinite(parseRfc3339(h.at))) {
+                errors.push('history event must have valid at/by/event'); break;
+              }
+              const at = parseRfc3339(h.at);
+              if (at < previousAt) { errors.push('history events out of order'); break; }
+              previousAt = at;
+            }
+          }
           if (t.handoff !== undefined) {
             if (!t.handoff || typeof t.handoff !== 'object' || Array.isArray(t.handoff)) errors.push('handoff must be an object');
             else {
@@ -572,14 +586,27 @@
               if (!t.handoff || typeof t.handoff[f] !== 'string' || !t.handoff[f].trim()) errors.push('handoff.' + f + ' required in ' + t.status);
             }
           }
-          // done only via lead confirmDone: confirmedBy must be the lead.
-          if (t.status === 'done' && t.confirmedBy !== leadId) errors.push('done without lead confirmation (confirmedBy must be team_lead)');
-          if (t.status === 'done' && (!Array.isArray(t.history) || !t.history.some((h) => h && typeof h === 'object' && h.event === 'done' && h.by === leadId && Number.isFinite(parseRfc3339(h.at))))) {
-            errors.push('done without lead confirmation in history');
+          if (t.status === 'done') {
+            const history = Array.isArray(t.history) ? t.history : [];
+            const final = history[history.length - 1];
+            const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
+            const review = reviewIndex >= 0 ? history[reviewIndex] : null;
+            const claimed = history.slice(0, Math.max(reviewIndex, 0)).some((h) => h
+              && ['claim','reclaim','claimed'].includes(h.event) && h.by === t.owner);
+            if (!final || final.event !== 'done' || final.by !== leadId
+              || !Number.isFinite(parseRfc3339(final.at))) errors.push('done history must end with lead confirmation');
+            if (!review || review.by !== t.owner || !claimed) errors.push('done history must show owner claim then review');
+            if (t.confirmedBy !== leadId) errors.push('done without lead confirmation (confirmedBy must be team_lead)');
+            if (!Number.isFinite(parseRfc3339(t.confirmedAt)) || !final
+              || parseRfc3339(t.confirmedAt) !== parseRfc3339(final.at)) errors.push('confirmedAt must match final done history event');
+            if (t.selfConfirmed !== (t.owner === leadId)) errors.push('selfConfirmed must match owner/team_lead');
+          } else if (t.confirmedBy !== undefined || t.confirmedAt !== undefined || t.selfConfirmed !== undefined) {
+            errors.push('confirmation fields are only valid when done');
           }
           const keys = scopeKeys(t.scope);
           if (keys === null) errors.push('task scope invalid');
           else if (new Set(keys).size !== keys.length) errors.push('duplicate canonical scope entry');
+          else if (t.scope.some((entry) => canonicalScopeEntry(entry) !== entry)) errors.push('task scope entry not canonical');
         }
         return errors;
       }
@@ -699,7 +726,7 @@
             } else if (lease.state === 'expired' && t.status === 'in_progress') {
               // Work in flight past its lease: warn (owner may heartbeat via
               // re-claim); claimed-but-never-started expired stays danger.
-              alerts.push({ level: 'warn', text: 'Task ' + id + ' (in_progress) lease overdue — owner heartbeat/re-claim needed.' });
+              alerts.push({ level: 'warn', text: 'Task ' + id + ' (in_progress) lease overdue — reclaim needed (heartbeat cannot revive a dead lease).' });
             } else if (lease.state === 'expired') {
               // heartbeat() cannot resurrect a dead lease; reclaim is the path.
               alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') lease expired — reclaim needed (heartbeat cannot revive a dead lease).' });
@@ -958,13 +985,19 @@
         activeController = controller;
         const timer = controller ? setTimeout(function () { controller.abort(); }, 8000) : null;
         try {
-          const res = await fetch(LIVE_BOARD_URL, {
-            cache: 'no-store',
-            signal: controller ? controller.signal : undefined
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const [res, regRes] = await Promise.all([
+            fetch(LIVE_BOARD_URL, { cache: 'no-store', signal: controller ? controller.signal : undefined }),
+            fetch(LIVE_REGISTRY_URL, { cache: 'no-store', signal: controller ? controller.signal : undefined })
+          ]);
+          if (!res.ok || !regRes.ok) throw new Error('HTTP ' + res.status);
           const parsed = await res.json();
+          const registry = await regRes.json();
           if (validateBoardShape(parsed).length > 0) throw new Error('Invalid board shape');
+          const projectIds = new Set((registry && Array.isArray(registry.projects) ? registry.projects : []).map((x) => x && x.id));
+          const registryAgents = new Map((registry && Array.isArray(registry.agents) ? registry.agents : []).map((x) => [x && x.id, x && x.role]));
+          if (!projectIds.size || parsed.tasks.some((t) => !projectIds.has(t.project))
+            || registryAgents.size !== parsed.agents.length
+            || parsed.agents.some((a) => registryAgents.get(a.id) !== a.role)) throw new Error('Board does not match registry');
           if (generation !== fetchGeneration || sourceMode === 'custom') return;
           lastLiveBoard = parsed;
           lastLiveAt = Date.now();

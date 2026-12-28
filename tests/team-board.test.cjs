@@ -113,7 +113,12 @@ test('blocker: claim only from claimable states, idempotent for same owner', () 
       owner: status === 'backlog' ? null : 'muse.h',
       leaseUntil: status === 'backlog' || status === 'done' ? null : new Date(NOW + 3600000).toISOString(),
       ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
-      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [{ event: 'done' }] } : {}),
+      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [
+        { at: new Date(NOW - 180000).toISOString(), by: 'muse.h', event: 'claim' },
+        { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'in_progress' },
+        { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
+        { at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' },
+      ], confirmedAt: new Date(NOW).toISOString(), selfConfirmed: false } : {}),
     };
     assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
   }
@@ -356,7 +361,12 @@ test('round7: done needs owner + history, title needs non-whitespace', () => {
   const genuine = () => {
     const b = board();
     Object.assign(b.tasks[0], { status: 'done', owner: 'muse.h', leaseUntil: null,
-      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [{ event: 'done' }] });
+      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [
+        { at: new Date(NOW - 180000).toISOString(), by: 'muse.h', event: 'claim' },
+        { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'in_progress' },
+        { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
+        { at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' },
+      ], confirmedAt: new Date(NOW).toISOString(), selfConfirmed: false });
     return b;
   };
   assert.deepEqual(validateBoard(genuine(), NOW), []);
@@ -369,5 +379,45 @@ test('round7: done needs owner + history, title needs non-whitespace', () => {
   for (const title of ['', '   ', '\t\n', 42, undefined]) {
     const b = board(); b.tasks[0].title = title;
     assert.match(validateBoard(b, NOW).join(), /title must be a non-empty string/);
+  }
+});
+
+test('round8: done history proves claim/review/lead confirmation and metadata', () => {
+  const at = (m) => `2026-12-28T00:0${m}:00Z`;
+  const genuine = () => ({
+    version: 1,
+    agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{
+      id: 'T-1', title: 'Valid title', project: 'p1', status: 'done', owner: 'muse.h',
+      confirmedBy: 'mese.mrbit', confirmedAt: at(3), selfConfirmed: false,
+      leaseUntil: null, scope: ['team/README.md'],
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+      history: [
+        { at: at(0), by: 'muse.h', event: 'claim' },
+        { at: at(1), by: 'muse.h', event: 'in_progress' },
+        { at: at(2), by: 'muse.h', event: 'review' },
+        { at: at(3), by: 'mese.mrbit', event: 'done' },
+      ],
+    }],
+  });
+  assert.deepEqual(validateBoard(genuine()), []);
+  const mutations = [
+    (t) => { t.history = [null]; },
+    (t) => { t.history = t.history.slice(0, 1); },
+    (t) => { t.history.at(-1).by = 'muse.h'; },
+    (t) => { t.history.splice(2, 1); },
+    (t) => { t.history.push({ at: at(4), by: 'muse.h', event: 'blocked' }); },
+    (t) => { t.confirmedAt = at(4); },
+    (t) => { t.selfConfirmed = true; },
+    (t) => { delete t.confirmedAt; },
+    (t) => { delete t.selfConfirmed; },
+    (t) => { t.history[1].at = '2025-12-28T00:00:00Z'; },
+    (t) => { t.history[0].at = 'not-a-date'; },
+    (t) => { t.history[0].by = 'unknown'; },
+    (t) => { t.history[0].event = 'invented'; },
+  ];
+  for (const mutate of mutations) {
+    const b = genuine(); mutate(b.tasks[0]);
+    assert.ok(validateBoard(b).length > 0, 'done history mutation must fail');
   }
 });
