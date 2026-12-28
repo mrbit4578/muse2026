@@ -541,6 +541,10 @@
           if (!STATUSES.includes(t.status)) errors.push('task bad status');
           if (t.owner !== null && t.owner !== undefined && !agentIds.has(t.owner)) errors.push('task unknown owner');
           if ((ACTIVE_STATUSES.has(t.status) || t.status === 'blocked') && !t.owner) errors.push('active task without owner');
+          // Genuine done always carries owner + history (claim -> review ->
+          // confirmDone); ownerless/history-free done is fabricated state.
+          if (t.status === 'done' && !t.owner) errors.push('done task without owner');
+          if (t.status === 'done' && (!Array.isArray(t.history) || t.history.length === 0)) errors.push('done task without history');
           if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) errors.push('backlog/ready owner must be null');
           if ((t.status === 'backlog' || t.status === 'ready') && t.leaseUntil != null) errors.push('backlog/ready leaseUntil must be null');
           if (t.status === 'done' && t.leaseUntil !== null) errors.push('done leaseUntil must be null');
@@ -689,6 +693,10 @@
               alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' lease expired — lead/owner release to ready; blocked is not reclaimable and does not reserve scope.' });
             } else if (t.status === 'blocked') {
               alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' (' + lease.label + ') — owner waiting; heartbeat by owner or lead/owner release to ready; not reclaimable and does not reserve scope.' });
+            } else if (lease.state === 'expired' && t.status === 'in_progress') {
+              // Work in flight past its lease: warn (owner may heartbeat via
+              // re-claim); claimed-but-never-started expired stays danger.
+              alerts.push({ level: 'warn', text: 'Task ' + id + ' (in_progress) lease overdue — owner heartbeat/re-claim needed.' });
             } else if (lease.state === 'expired') {
               // heartbeat() cannot resurrect a dead lease; reclaim is the path.
               alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') lease expired — reclaim needed (heartbeat cannot revive a dead lease).' });
@@ -821,6 +829,8 @@
                   ? 'badge badge-warn'
                   : t.status === 'blocked' && (lease.state === 'expired' || lease.state === 'none')
                     ? 'badge badge-warn' // blocked keeps owner, not reclaimable
+                    : t.status === 'in_progress' && lease.state === 'expired'
+                      ? 'badge badge-warn' // overdue work in flight: warn, not danger
                     : (lease.state === 'expired' || lease.state === 'invalid')
                       ? 'badge badge-danger'
                       : 'badge badge-muted';

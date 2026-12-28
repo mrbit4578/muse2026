@@ -327,7 +327,7 @@ test('round4 behavior: STALE by data age on tick, lease recomputed periodically'
   const tick = d.intervals.find((i) => i.ms === 30000);
   tick.fn();
   assert.match(d.badge(), /STALE/);
-  assert.match(d.alerts(), /lease expired — reclaim needed/);
+  assert.match(d.alerts(), /lease overdue — owner heartbeat\/re-claim needed/);
 });
 
 test('round4 behavior: lease alerts mirror board.cjs (review waits lead, blocked alerted, no fake overlap)', async () => {
@@ -405,7 +405,7 @@ test('round5 intake: done w/o lead, history string, duplicate canonical scope, b
     assert.match(d.tasksText(), /Live task/);
   }
   // valid done by lead commits
-  const goodDone = boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', confirmedAt: future, selfConfirmed: false, handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]);
+  const goodDone = boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', confirmedAt: future, selfConfirmed: false, history: [{ event: 'done' }], handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]);
   d.els['board-json-input'].value = JSON.stringify(goodDone);
   d.els['load-board-btn'].fire('click');
   assert.match(d.badge(), /Custom Data/);
@@ -502,5 +502,22 @@ test('round5 lease badge/alert: blocked scope not reserved, in_progress expiring
   d.intervals.find((i) => i.ms === 30000).fn();
   const badges = [];
   (function walk(el) { if (el.textContent === 'lease: overdue') badges.push(el.className); el.children.forEach(walk); }(d.els['tasks-list']));
-  assert.deepEqual(badges, ['badge badge-danger']);
+  assert.deepEqual(badges, ['badge badge-warn'], 'in_progress overdue badge must warn, not danger');
+});
+
+test('round7 intake: ownerless/history-free done and whitespace title rejected', async () => {
+  const d = await bootDashboard(okJson(boardFixture([taskFixture()])));
+  const handoff = { summary: 's', evidence: 'e', nextStep: 'n' };
+  const badBoards = [
+    boardFixture([taskFixture({ status: 'done', owner: null, confirmedBy: 'mese.mrbit', history: [{ event: 'done' }], handoff })]),
+    boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', history: [], handoff })]),
+    boardFixture([taskFixture({ title: '   ' })]),
+    boardFixture([taskFixture({ title: '' })]),
+  ];
+  for (const bad of badBoards) {
+    d.els['board-json-input'].value = JSON.stringify(bad);
+    d.els['load-board-btn'].fire('click');
+    assert.match(d.els['loader-error'].textContent, /Invalid board rejected/);
+    assert.match(d.tasksText(), /Live task/, 'snapshot kept after rejection');
+  }
 });
