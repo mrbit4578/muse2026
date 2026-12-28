@@ -23,12 +23,19 @@ kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
    Hai task active của hai agent khác nhau không được giao scope —
    `team/lib/board.cjs` chặn ngay khi claim.
 3. **Lease + heartbeat.** Claim có hạn (mặc định 120 phút). Đang làm thì
-   heartbeat gia hạn; hết lease mà không heartbeat, lead được giao lại.
+   heartbeat gia hạn **chỉ khi lease còn sống** — heartbeat không hồi sinh
+   lease đã hết hạn, transition trên lease chết bị từ chối, phải claim lại.
+   Hết lease mà không heartbeat, lead/agent khác được claim lại (reclaim).
    Agent im lặng không giữ việc mãi.
 4. **Một branch một task.** Tên branch: `team/<task-id>-<slug>`.
    Không sửa trực tiếp `main`; lead review rồi merge.
-5. **Handoff mới được done.** Chuyển `review`/`done` phải kèm
-   `summary + evidence + nextStep` (bằng chứng: test/live/link, không phải lời hứa).
+5. **Handoff + lead xác nhận mới được done.** Chuyển `review` phải kèm
+   `summary + evidence + nextStep` (bằng chứng: test/live/link, không phải lời hứa);
+   `done` chỉ qua `confirmDone()` của team_lead từ `review`, member không tự done.
+   Claim chỉ từ `ready` (hoặc reclaim lease hết hạn), claim lại bởi chính owner
+   khi lease còn sống là idempotent; `owner: null` nghĩa là chưa ai nhận.
+   Scope phải là đường dẫn tương đối trong repo (không tuyệt đối/`..`/wildcard),
+   so khớp trên dạng canonical (`./team//lib/` ≡ `team/lib`, không phân biệt hoa thường).
 6. **Không secret trong repo/board.** Key/token/cookie/mật khẩu không bao giờ
    vào board, issue, PR, handoff. Chỉ ghi "secret nằm ở vault/env nào".
 7. **Kiến thức chung, dữ liệu riêng.** Onboarding pack chứa quy ước + bản đồ

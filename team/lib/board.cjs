@@ -1,25 +1,59 @@
 'use strict';
 /**
  * Team board core — pure functions, no I/O, no secrets.
- * Invariant: a task has at most one active owner; overlapping file scopes
- * cannot be actively claimed by two different agents at the same time.
+ * Invariants:
+ *  - a task has at most one active owner; owner is null only when not active;
+ *  - overlapping file scopes cannot be actively claimed by two different
+ *    agents at the same time (comparison on canonical scope);
+ *  - an expired lease is dead: heartbeat/transition cannot resurrect it,
+ *    the task must be re-claimed;
+ *  - `done` is only reached from `review` via confirmDone() by the lead.
  */
 const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
 const ACTIVE = new Set(['claimed', 'in_progress', 'review']);
+const CLAIMABLE = new Set(['ready']); // + expired claimed/in_progress (reclaim)
+const AGENT_ID = /^[a-z0-9._-]+$/;
+
+/**
+ * Canonical form of one scope entry, preserving case for display.
+ * Returns null when the entry is not a usable repo-relative path:
+ * empty, absolute, drive-letter, `.`/`..` segments, or glob wildcards
+ * (wildcards make overlap undecidable, so they are rejected outright).
+ */
+function canonicalScopeEntry(entry) {
+  if (typeof entry !== 'string') return null;
+  let s = entry.trim().replace(/\\/g, '/');
+  if (!s || s.includes('\0') || /[*?]/.test(s)) return null;
+  if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
+  s = s.replace(/\/{2,}/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!s || s === '.') return null;
+  const segments = s.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null;
+  return segments.join('/');
+}
+
+/** Comparison key: canonical + case-insensitive (safe across filesystems). */
+function scopeKey(entry) {
+  const c = canonicalScopeEntry(entry);
+  return c === null ? null : c.toLowerCase();
+}
 
 function scopeOverlap(a = [], b = []) {
-  const norm = (s) => String(s).replace(/\\/g, '/').replace(/\/+$/, '');
-  return a.some((x) => b.some((y) => {
-    const p = norm(x); const q = norm(y);
-    return p === q || p.startsWith(q + '/') || q.startsWith(p + '/');
-  }));
+  const keysA = (Array.isArray(a) ? a : []).map(scopeKey).filter(Boolean);
+  const keysB = (Array.isArray(b) ? b : []).map(scopeKey).filter(Boolean);
+  return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
 }
 
 function leaseExpired(task, now) {
-  return ACTIVE.has(task.status) && task.leaseUntil && Date.parse(task.leaseUntil) <= now;
+  return ACTIVE.has(task.status) && Boolean(task.leaseUntil)
+    && Number.isFinite(Date.parse(task.leaseUntil)) && Date.parse(task.leaseUntil) <= now;
 }
 
-function validateBoard(board) {
+function validLeaseMinutes(leaseMinutes) {
+  return Number.isFinite(leaseMinutes) && leaseMinutes > 0;
+}
+
+function validateBoard(board, now = Date.now()) {
   const errors = [];
   if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
     return ['board must have agents[] and tasks[]'];
@@ -27,23 +61,66 @@ function validateBoard(board) {
   const agentIds = new Set();
   let leads = 0;
   for (const a of board.agents) {
-    if (!a.id) errors.push('agent missing id');
+    if (!a || typeof a.id !== 'string' || !AGENT_ID.test(a.id)) {
+      errors.push(`agent bad id: ${a && a.id}`);
+      continue;
+    }
     if (agentIds.has(a.id)) errors.push(`duplicate agent: ${a.id}`);
     agentIds.add(a.id);
+    if (!['team_lead', 'member'].includes(a.role)) errors.push(`agent ${a.id}: bad role ${a.role}`);
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
+  const leadId = (board.agents.find((a) => a && a.role === 'team_lead') || {}).id;
+
   const taskIds = new Set();
   for (const t of board.tasks) {
-    if (!t.id) errors.push('task missing id');
+    if (!t || typeof t.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
     if (taskIds.has(t.id)) errors.push(`duplicate task: ${t.id}`);
     taskIds.add(t.id);
     if (!STATUSES.includes(t.status)) errors.push(`task ${t.id}: bad status ${t.status}`);
-    if (ACTIVE.has(t.status) && !t.owner) errors.push(`task ${t.id}: active without owner`);
-    if (t.owner && !agentIds.has(t.owner)) errors.push(`task ${t.id}: unknown owner ${t.owner}`);
-    if (!Array.isArray(t.scope) || t.scope.length === 0) errors.push(`task ${t.id}: scope[] required`);
+    // owner: null is the only "no owner" value; active tasks must have one.
+    if (t.owner !== null && t.owner !== undefined) {
+      if (typeof t.owner !== 'string' || !t.owner.trim()) {
+        errors.push(`task ${t.id}: owner must be an agent id or null`);
+      } else if (!agentIds.has(t.owner)) {
+        errors.push(`task ${t.id}: unknown owner ${t.owner}`);
+      }
+    }
+    if (ACTIVE.has(t.status) && !t.owner) errors.push(`task ${t.id}: active without owner (owner is null)`);
+    if (ACTIVE.has(t.status) && !Number.isFinite(Date.parse(t.leaseUntil || ''))) {
+      errors.push(`task ${t.id}: active without valid leaseUntil`);
+    }
+    if (t.leaseUntil != null && !Number.isFinite(Date.parse(t.leaseUntil))) {
+      errors.push(`task ${t.id}: leaseUntil is not a valid date-time`);
+    }
+    // scope: non-empty list of canonical repo-relative paths, no duplicates.
+    if (!Array.isArray(t.scope) || t.scope.length === 0) {
+      errors.push(`task ${t.id}: scope[] required`);
+    } else {
+      const seen = new Set();
+      for (const entry of t.scope) {
+        const key = scopeKey(entry);
+        if (key === null) errors.push(`task ${t.id}: invalid scope entry ${JSON.stringify(entry)}`);
+        else if (seen.has(key)) errors.push(`task ${t.id}: duplicate scope entry ${entry}`);
+        else seen.add(key);
+      }
+    }
+    if (t.history !== undefined && !Array.isArray(t.history)) errors.push(`task ${t.id}: history must be an array`);
+    if (t.status === 'review' || t.status === 'done') {
+      for (const field of ['summary', 'evidence', 'nextStep']) {
+        if (!t.handoff || !String(t.handoff[field] || '').trim()) {
+          errors.push(`task ${t.id}: handoff.${field} required in ${t.status}`);
+        }
+      }
+    }
+    if (t.status === 'done' && t.confirmedBy !== leadId) {
+      errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+    }
   }
-  const active = board.tasks.filter((t) => ACTIVE.has(t.status));
+  // Scope conflicts count only between live (unexpired) active tasks of
+  // different owners; an expired lease no longer blocks anyone.
+  const active = board.tasks.filter((t) => t && ACTIVE.has(t.status) && t.owner && !leaseExpired(t, now));
   for (let i = 0; i < active.length; i += 1) {
     for (let j = i + 1; j < active.length; j += 1) {
       if (active[i].owner !== active[j].owner && scopeOverlap(active[i].scope, active[j].scope)) {
@@ -54,30 +131,56 @@ function validateBoard(board) {
   return errors;
 }
 
+function requireAgent(board, agentId) {
+  const agent = board.agents.find((a) => a && a.id === agentId);
+  if (!agent) throw new Error(`unknown agent: ${agentId}`);
+  return agent;
+}
+
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
-  const errors = validateBoard(board);
+  if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
+  const errors = validateBoard(board, now);
   if (errors.length) throw new Error(errors.join('; '));
+  requireAgent(board, agentId);
   const task = board.tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
-  if (!board.agents.some((a) => a.id === agentId)) throw new Error(`unknown agent: ${agentId}`);
-  if (ACTIVE.has(task.status) && task.owner !== agentId && !leaseExpired(task, now)) {
+
+  const expired = leaseExpired(task, now);
+  // Idempotent re-claim: same owner, lease still live -> no mutation at all
+  // (status, lease and history stay exactly as they were).
+  if (ACTIVE.has(task.status) && task.owner === agentId && !expired) return task;
+  if (ACTIVE.has(task.status) && task.owner !== agentId && !expired) {
     throw new Error(`task ${taskId} already owned by ${task.owner}`);
   }
+  const reclaim = expired && (task.status === 'claimed' || task.status === 'in_progress');
+  if (!CLAIMABLE.has(task.status) && !reclaim) {
+    throw new Error(`task ${taskId} in status ${task.status} cannot be claimed`
+      + (task.status === 'review' ? ' (awaiting lead confirmation)' : ''));
+  }
   const clash = board.tasks.find((t) => t.id !== taskId && ACTIVE.has(t.status)
-    && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+    && t.owner && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
   if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}`);
+
+  const previousOwner = reclaim ? task.owner : null;
+  task.scope = task.scope.map(canonicalScopeEntry);
   task.owner = agentId;
   task.status = 'claimed';
   task.claimedAt = new Date(now).toISOString();
   task.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
-  task.history = [...(task.history || []), { at: task.claimedAt, by: agentId, event: 'claim' }];
+  task.history = [...(task.history || []),
+    { at: task.claimedAt, by: agentId, event: reclaim ? 'reclaim' : 'claim', ...(previousOwner ? { previousOwner } : {}) }];
   return task;
 }
 
 function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
+  if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
+  requireAgent(board, agentId);
   let renewed = 0;
   for (const t of board.tasks) {
-    if (ACTIVE.has(t.status) && t.owner === agentId) {
+    // Only live leases renew. An expired lease stays expired (re-claim
+    // instead); `review` waits on the lead, so it is not heartbeated.
+    if ((t.status === 'claimed' || t.status === 'in_progress')
+      && t.owner === agentId && !leaseExpired(t, now)) {
       t.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
       renewed += 1;
     }
@@ -85,22 +188,81 @@ function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
   return renewed;
 }
 
-function transition(board, taskId, agentId, status, handoff, now = Date.now()) {
+const TRANSITIONS = {
+  claimed: ['in_progress', 'blocked', 'ready'],
+  in_progress: ['review', 'blocked', 'ready'],
+  review: ['in_progress', 'blocked'], // rework / blocked; done only via confirmDone
+  blocked: ['ready'],
+  backlog: ['ready'],
+  ready: [],
+  done: [],
+};
+
+function transition(board, taskId, agentId, status, handoff, now = Date.now(), leaseMinutes = 120) {
+  requireAgent(board, agentId);
   const task = board.tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
-  if (task.owner !== agentId) throw new Error(`task ${taskId} is owned by ${task.owner}, not ${agentId}`);
   if (!STATUSES.includes(status)) throw new Error(`bad status: ${status}`);
-  if (status === 'done' || status === 'review') {
+  if (status === 'done') throw new Error('done requires lead confirmation via confirmDone() from review');
+  const isLead = board.agents.some((a) => a.id === agentId && a.role === 'team_lead');
+  if (task.status === 'backlog' && status === 'ready') { // lead publishes work
+    if (!isLead) throw new Error(`only the team_lead can move backlog -> ready, ${agentId} is not lead`);
+  } else if (!task.owner) {
+    throw new Error(`task ${taskId} has no owner (owner is null); claim it first`);
+  } else if (task.owner !== agentId && !(isLead && task.status === 'review')) {
+    throw new Error(`task ${taskId} is owned by ${task.owner}, not ${agentId}`);
+  }
+  if (leaseExpired(task, now) && task.status !== 'review') {
+    throw new Error(`task ${taskId} lease expired at ${task.leaseUntil}; re-claim before transitioning`);
+  }
+  if (!(TRANSITIONS[task.status] || []).includes(status)) {
+    throw new Error(`task ${taskId}: transition ${task.status} -> ${status} not allowed`);
+  }
+  if (status === 'review') {
     for (const field of ['summary', 'evidence', 'nextStep']) {
       if (!handoff || !String(handoff[field] || '').trim()) {
-        throw new Error(`handoff.${field} required before ${status}`);
+        throw new Error(`handoff.${field} required before review`);
       }
     }
     task.handoff = { ...handoff, by: agentId, at: new Date(now).toISOString() };
   }
+  const fromReview = task.status === 'review';
+  if (fromReview && status === 'in_progress' && !validLeaseMinutes(leaseMinutes)) {
+    throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
+  }
   task.status = status;
+  if (status === 'ready') { task.owner = null; task.leaseUntil = null; } // release
+  if (fromReview && status === 'in_progress') { // rework gets a fresh lease
+    task.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
+  }
   task.history = [...(task.history || []), { at: new Date(now).toISOString(), by: agentId, event: status }];
   return task;
 }
 
-module.exports = { STATUSES, scopeOverlap, validateBoard, claimTask, heartbeat, transition };
+/** Lead-only gate: review -> done. Idempotent for the same lead. */
+function confirmDone(board, taskId, leadId, now = Date.now()) {
+  const agent = requireAgent(board, leadId);
+  if (agent.role !== 'team_lead') throw new Error(`only the team_lead can confirm done, ${leadId} is ${agent.role}`);
+  const task = board.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error(`unknown task: ${taskId}`);
+  if (task.status === 'done' && task.confirmedBy === leadId) return task; // idempotent
+  if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to confirm done, got ${task.status}`);
+  if (!task.owner) throw new Error(`task ${taskId} has no owner (owner is null); cannot confirm done`);
+  for (const field of ['summary', 'evidence', 'nextStep']) {
+    if (!task.handoff || !String(task.handoff[field] || '').trim()) {
+      throw new Error(`handoff.${field} required before done`);
+    }
+  }
+  task.status = 'done';
+  task.confirmedBy = leadId;
+  task.confirmedAt = new Date(now).toISOString();
+  task.selfConfirmed = task.owner === leadId; // transparent when lead did the work
+  task.leaseUntil = null;
+  task.history = [...(task.history || []), { at: task.confirmedAt, by: leadId, event: 'done' }];
+  return task;
+}
+
+module.exports = {
+  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired,
+  validateBoard, claimTask, heartbeat, transition, confirmDone,
+};

@@ -1,8 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validateBoard, claimTask, heartbeat, transition } = require('../team/lib/board.cjs');
+const {
+  validateBoard, claimTask, heartbeat, transition, confirmDone,
+  canonicalScopeEntry, scopeOverlap,
+} = require('../team/lib/board.cjs');
 
+const NOW = Date.parse('2026-12-28T00:00:00Z');
+const HANDOFF = { summary: 'x', evidence: 'test pass', nextStep: 'lead review' };
 const board = () => ({
   agents: [
     { id: 'mese.mrbit', role: 'team_lead' },
@@ -17,32 +22,135 @@ const board = () => ({
 });
 
 test('valid board, exactly one lead', () => {
-  assert.deepEqual(validateBoard(board()), []);
+  assert.deepEqual(validateBoard(board(), NOW), []);
   const b = board(); b.agents[1].role = 'team_lead';
-  assert.match(validateBoard(b).join(), /exactly one team_lead/);
+  assert.match(validateBoard(b, NOW).join(), /exactly one team_lead/);
 });
 
 test('claim prevents double ownership and scope overlap', () => {
-  const b = board(); const now = Date.parse('2026-12-28T00:00:00Z');
-  claimTask(b, 'T1', 'muse.h', now);
-  assert.throws(() => claimTask(b, 'T1', 'muse.sro', now), /already owned/);
-  assert.throws(() => claimTask(b, 'T2', 'muse.sro', now), /scope overlaps/);
-  claimTask(b, 'T3', 'muse.sro', now);
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW);
+  assert.throws(() => claimTask(b, 'T1', 'muse.sro', NOW), /already owned/);
+  assert.throws(() => claimTask(b, 'T2', 'muse.sro', NOW), /scope overlaps/);
+  claimTask(b, 'T3', 'muse.sro', NOW);
 });
 
-test('expired lease can be reclaimed, heartbeat renews', () => {
-  const b = board(); const now = Date.parse('2026-12-28T00:00:00Z');
-  claimTask(b, 'T1', 'muse.h', now, 60);
-  assert.equal(heartbeat(b, 'muse.h', now + 30 * 60000, 60), 1);
-  claimTask(b, 'T1', 'muse.sro', now + 91 * 60000, 60);
+test('expired lease can be reclaimed, heartbeat renews live lease only', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60);
+  assert.equal(heartbeat(b, 'muse.h', NOW + 30 * 60000, 60), 1);
+  claimTask(b, 'T1', 'muse.sro', NOW + 91 * 60000, 60);
   assert.equal(b.tasks[0].owner, 'muse.sro');
 });
 
-test('done requires owner and handoff evidence', () => {
-  const b = board(); const now = Date.parse('2026-12-28T00:00:00Z');
-  claimTask(b, 'T1', 'muse.h', now);
-  assert.throws(() => transition(b, 'T1', 'muse.sro', 'done', {}), /owned by/);
-  assert.throws(() => transition(b, 'T1', 'muse.h', 'done', { summary: 'x' }), /handoff\.evidence/);
-  transition(b, 'T1', 'muse.h', 'done', { summary: 'x', evidence: 'test 4/4', nextStep: 'lead review' });
+test('blocker: heartbeat cannot resurrect an expired lease', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60);
+  const lease = b.tasks[0].leaseUntil;
+  assert.equal(heartbeat(b, 'muse.h', NOW + 61 * 60000, 60), 0);
+  assert.equal(b.tasks[0].leaseUntil, lease); // unchanged, still expired
+  assert.throws(() => heartbeat(b, 'nobody', NOW), /unknown agent/);
+  // owner must re-claim; transition on a dead lease is refused
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'in_progress', null, NOW + 61 * 60000), /lease expired/);
+  claimTask(b, 'T1', 'muse.h', NOW + 61 * 60000, 60);
+  assert.equal(heartbeat(b, 'muse.h', NOW + 62 * 60000, 60), 1);
+});
+
+test('blocker: null owner is explicit and cannot transition/confirm', () => {
+  const b = board();
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'in_progress', null, NOW), /owner is null/);
+  const bad = board();
+  bad.tasks[0] = { ...bad.tasks[0], status: 'claimed', owner: null, leaseUntil: new Date(NOW + 60000).toISOString() };
+  assert.match(validateBoard(bad, NOW).join(), /active without owner/);
+  const bad2 = board(); bad2.tasks[0].owner = '';
+  assert.match(validateBoard(bad2, NOW).join(), /owner must be an agent id or null/);
+  const bad3 = board(); bad3.tasks[0].owner = 'ghost';
+  assert.match(validateBoard(bad3, NOW).join(), /unknown owner ghost/);
+  // release returns owner to null and task is claimable again
+  claimTask(b, 'T1', 'muse.h', NOW);
+  transition(b, 'T1', 'muse.h', 'ready', null, NOW);
+  assert.equal(b.tasks[0].owner, null);
+  claimTask(b, 'T1', 'muse.sro', NOW);
+  assert.equal(b.tasks[0].owner, 'muse.sro');
+});
+
+test('blocker: scope entries are validated', () => {
+  for (const scope of [[], [''], ['  '], ['/etc/passwd'], ['../secret'], ['team/../x'],
+    ['C:\\repo'], ['team/*'], ['.'], [42], ['team', './team/']]) {
+    const b = board(); b.tasks[0].scope = scope;
+    assert.match(validateBoard(b, NOW).join(), /scope/, JSON.stringify(scope));
+  }
+  const b = board(); b.tasks[0].scope = ['../secret'];
+  assert.throws(() => claimTask(b, 'T1', 'muse.h', NOW), /invalid scope/);
+});
+
+test('blocker: scope canonicalisation makes equivalent paths collide', () => {
+  assert.equal(canonicalScopeEntry('./team//lib/'), 'team/lib');
+  assert.equal(canonicalScopeEntry('team\\lib'), 'team/lib');
+  assert.equal(canonicalScopeEntry('team/ONBOARDING.md'), 'team/ONBOARDING.md');
+  assert.equal(canonicalScopeEntry('../x'), null);
+  assert.equal(scopeOverlap(['./TEAM/'], ['team/lib']), true);
+  assert.equal(scopeOverlap(['team-a'], ['team']), false); // segment-aware
+  const b = board();
+  b.tasks[1].scope = ['./TEAM//lib/'];
+  claimTask(b, 'T1', 'muse.h', NOW);
+  assert.deepEqual(b.tasks[0].scope, ['team']); // stored canonical
+  assert.throws(() => claimTask(b, 'T2', 'muse.sro', NOW), /scope overlaps/);
+});
+
+test('blocker: claim only from claimable states, idempotent for same owner', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60);
+  transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
+  const snapshot = JSON.stringify(b.tasks[0]);
+  claimTask(b, 'T1', 'muse.h', NOW + 10 * 60000, 60); // idempotent, no downgrade
+  assert.equal(JSON.stringify(b.tasks[0]), snapshot);
+  assert.equal(b.tasks[0].status, 'in_progress');
+  for (const status of ['backlog', 'blocked', 'done', 'review']) {
+    const c = board();
+    c.tasks[2] = {
+      ...c.tasks[2], status,
+      owner: status === 'backlog' ? null : 'muse.h',
+      leaseUntil: status === 'backlog' ? null : new Date(NOW + 3600000).toISOString(),
+      ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
+      ...(status === 'done' ? { confirmedBy: 'mese.mrbit' } : {}),
+    };
+    assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
+  }
+});
+
+test('blocker: done requires review + lead confirmation', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW);
+  transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'done', HANDOFF, NOW), /confirmDone/);
+  assert.throws(() => confirmDone(b, 'T1', 'mese.mrbit', NOW), /must be in review/);
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'review', { summary: 'x' }, NOW), /handoff\.evidence/);
+  transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
+  assert.throws(() => confirmDone(b, 'T1', 'muse.h', NOW), /only the team_lead/);
+  confirmDone(b, 'T1', 'mese.mrbit', NOW);
   assert.equal(b.tasks[0].status, 'done');
+  assert.equal(b.tasks[0].confirmedBy, 'mese.mrbit');
+  assert.equal(b.tasks[0].selfConfirmed, false);
+  const snapshot = JSON.stringify(b.tasks[0]);
+  confirmDone(b, 'T1', 'mese.mrbit', NOW + 60000); // idempotent
+  assert.equal(JSON.stringify(b.tasks[0]), snapshot);
+  assert.deepEqual(validateBoard(b, NOW), []);
+});
+
+test('lead can send review back for rework with a fresh lease', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60);
+  transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
+  transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
+  transition(b, 'T1', 'mese.mrbit', 'in_progress', null, NOW + 90 * 60000, 60);
+  assert.equal(heartbeat(b, 'muse.h', NOW + 91 * 60000, 60), 1);
+});
+
+test('backlog -> ready is lead-only', () => {
+  const b = board();
+  b.tasks[0] = { ...b.tasks[0], status: 'backlog' };
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'ready', null, NOW), /team_lead/);
+  transition(b, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  claimTask(b, 'T1', 'muse.h', NOW);
 });
