@@ -8,6 +8,9 @@ const path = require('node:path');
 const htmlPath = path.join(__dirname, '..', 'public', 'team.html');
 
 test('public/team.html exists and is non-empty', () => {
+  for (const file of require('../team/dashboard-required.json')) {
+    assert.ok(fs.existsSync(path.join(__dirname, '..', file)), 'required dashboard file missing');
+  }
   assert.equal(fs.existsSync(htmlPath), true);
   const content = fs.readFileSync(htmlPath, 'utf8');
   assert.ok(content.length > 0);
@@ -15,10 +18,30 @@ test('public/team.html exists and is non-empty', () => {
 
 test('embeds board.example.json agents and task T-001 with unclaimed owner handling', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /mese\.mrbit/);
-  assert.match(content, /muse\.h/);
-  assert.match(content, /T-001/);
-  assert.match(content, /unclaimed/);
+  assert.ok(/mese\.mrbit/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/muse\.h/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/T-001/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/unclaimed/.test(content), 'dashboard HTML contract failed (content withheld)');
+});
+
+test('a failing HTML assertion never writes a synthetic PAT in a comment to either output stream', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-dashboard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'tests'));
+  fs.mkdirSync(path.join(root, 'public'));
+  const fixtureTest = path.join(root, 'tests', path.basename(__filename));
+  fs.copyFileSync(__filename, fixtureTest);
+  const fake = ['github', 'pat', 'ROUND6NOTAREALTOKEN00000'].join('_');
+  const html = fs.readFileSync(htmlPath, 'utf8').replace(/unclaimed/g, 'unassigned');
+  fs.writeFileSync(path.join(root, 'public', 'team.html'), html + '\n<!-- ' + fake + ' -->\n');
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=embeds board', fixtureTest], { encoding: 'utf8', env });
+  const output = (result.stdout || '') + (result.stderr || '');
+  assert.ok(!output.includes(fake), 'failing dashboard test leaked synthetic fixture content');
+  assert.ok(result.status === 1 && /not ok.*embeds board/.test(output)
+    && output.includes('dashboard HTML contract failed (content withheld)'), 'expected the selected HTML contract assertion to fail');
 });
 
 test('includes all 7 board statuses', () => {
@@ -30,15 +53,15 @@ test('includes all 7 board statuses', () => {
 
 test('includes paste-load and reset controls', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /board-json-input/);
-  assert.match(content, /load-board-btn/);
-  assert.match(content, /reset-board-btn/);
+  assert.ok(/board-json-input/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/load-board-btn/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/reset-board-btn/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 test('has no external script src and no innerHTML usage', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.equal(/<script[^>]+src\s*=/i.test(content), false);
-  assert.equal(/innerHTML/i.test(content), false);
+  assert.ok(!/<script[^>]+src\s*=/i.test(content), 'dashboard must not use external JS (content withheld)');
+  assert.ok(!/innerHTML/i.test(content), 'dashboard must not write via innerHTML (content withheld)');
 });
 
 test('fetches live board.json with example fallback badges', () => {
@@ -51,49 +74,49 @@ test('fetches live board.json with example fallback badges', () => {
 
 test('river round2: auto-refresh, stale-live, lease expiring alerts', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /AUTO_REFRESH_MS = 60000/);
-  assert.match(content, /setInterval/);
-  assert.match(content, /sourceMode !== 'custom'/);
-  assert.match(content, /Live Data STALE/);
-  assert.match(content, /LEASE_WARN_MS = 15 \* 60 \* 1000/);
-  assert.match(content, /lease: expiring in/);
-  assert.match(content, /heartbeat soon/);
-  assert.match(content, /last-updated/);
-  assert.match(content, /Custom Data \(pasted JSON\)/);
+  assert.ok(/AUTO_REFRESH_MS = 60000/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/setInterval/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/setInterval\(refreshLive, AUTO_REFRESH_MS\)/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/Live Data STALE/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/LEASE_WARN_MS = 15 \* 60 \* 1000/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/lease: expiring in/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/heartbeat soon/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/last-updated/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/Custom Data \(pasted JSON\)/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 test('hardening: in-flight guard, AbortController timeout, and malformed/alert checks', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /liveFetchInFlight/);
-  assert.match(content, /AbortController/);
-  assert.match(content, /8000/);
-  assert.match(content, /Duplicate agent id/);
-  assert.match(content, /Duplicate task id/);
-  assert.match(content, /invalid status/);
-  assert.match(content, /has no owner/);
-  assert.match(content, /without complete handoff/);
+  assert.ok(/liveFetchInFlight/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/AbortController/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/8000/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/Duplicate agent id/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/Duplicate task id/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/invalid status/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/has no owner/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/without complete handoff/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 
 test('river round3: no fake Live label (explicit mode, generation race guard, stale not green)', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /function renderBoard\(board, mode\)/);
-  assert.match(content, /renderBoard\(EXAMPLE_BOARD, 'example'\)/);
-  assert.match(content, /renderBoard\(parsed, 'custom'\)/);
-  assert.match(content, /renderBoard\(parsed, 'live'\)/);
-  assert.match(content, /fetchGeneration \+= 1/);
-  assert.match(content, /generation !== fetchGeneration \|\| sourceMode === 'custom'/);
-  assert.match(content, /not live yet/);
-  assert.doesNotMatch(content, /renderBoard\([^,]+, (true|false)\)/);
+  assert.ok(/function renderBoard\(board, mode\)/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/renderBoard\(EXAMPLE_BOARD, 'example'\)/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/renderBoard\(parsed, 'custom'\)/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/renderBoard\(parsed, 'live'\)/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/fetchGeneration \+= 1/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/generation !== fetchGeneration \|\| sourceMode === 'custom'/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/not live yet/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(!/renderBoard\([^,]+, (true|false)\)/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 test('river round3: lease alerts mirror board.cjs (review never expires, blocked not reclaimable)', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /review never expires, waits on lead/);
-  assert.match(content, /lease: awaiting lead/);
-  assert.match(content, /blocked is not reclaimable/);
-  assert.match(content, /lease: invalid/);
-  assert.match(content, /activeTasks\[i\]\.owner !== activeTasks\[j\]\.owner/);
+  assert.ok(/review never expires, waits on lead/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/lease: awaiting lead/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/blocked is not reclaimable/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/lease: invalid/.test(content), 'dashboard HTML contract failed (content withheld)');
+  assert.ok(/activeTasks\[i\]\.owner !== activeTasks\[j\]\.owner/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 // --- River round4: executable behavior tests (vm + fake DOM/fetch/timers).
@@ -136,7 +159,8 @@ function taskFixture(over) {
 
 async function bootDashboard(fetchImpl) {
   const html = fs.readFileSync(htmlPath, 'utf8');
-  const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1];
+  assert.ok(typeof script === 'string', 'dashboard script missing (content withheld)');
   const ids = ['data-source-badge', 'status-summary', 'alerts-list', 'agents-list',
     'tasks-list', 'board-json-input', 'load-board-btn', 'reset-board-btn',
     'last-updated', 'loader-error'];
@@ -144,11 +168,14 @@ async function bootDashboard(fetchImpl) {
   for (const id of ids) els[id] = makeElStub();
   els['loader-error'].classList.add('hidden');
   const intervals = [];
+  const timeouts = new Map();
+  let nextTimeout = 0;
   let nowOffset = 0;
   const RealDate = Date;
+  const startedAt = RealDate.now();
   class FakeDate extends RealDate {
-    static now() { return RealDate.now() + nowOffset; }
-    constructor(...args) { super(...(args.length ? args : [RealDate.now() + nowOffset])); }
+    static now() { return startedAt + nowOffset; }
+    constructor(...args) { super(...(args.length ? args : [startedAt + nowOffset])); }
   }
   const docListeners = {};
   const documentStub = {
@@ -161,14 +188,16 @@ async function bootDashboard(fetchImpl) {
     document: documentStub,
     fetch: fetchImpl,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
-    setTimeout, clearTimeout, AbortController, console, Date: FakeDate,
+    setTimeout: (fn, ms) => { const id = ++nextTimeout; timeouts.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => timeouts.delete(id),
+    AbortController, Date: FakeDate,
   };
   vm.createContext(sandbox);
-  vm.runInContext(script, sandbox);
+  try { vm.runInContext(script, sandbox); } catch { assert.fail('dashboard script failed to boot (content withheld)'); }
   const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
   await flush();
   return {
-    els, intervals, flush, documentStub, docListeners,
+    els, intervals, timeouts, flush, documentStub, docListeners,
     advanceNow: (ms) => { nowOffset += ms; },
     badge: () => els['data-source-badge'].textContent,
     alerts: () => els['alerts-list'].text(),
@@ -242,14 +271,50 @@ test('round4 behavior: auto-refresh does not overwrite unsaved textarea draft; v
   d.els['board-json-input'].value = 'DRAFT-UNSAVED';
   d.els['board-json-input'].fire('input');
   const refresh = d.intervals.find((i) => i.ms === 60000);
+  d.advanceNow(60000);
   refresh.fn();
   await d.flush();
   assert.equal(calls, 2);
   assert.equal(d.els['board-json-input'].value, 'DRAFT-UNSAVED');
   assert.match(d.tasksText(), /Live v2/);
+  d.advanceNow(1000);
   for (const fn of d.docListeners.visibilitychange || []) fn();
   await d.flush();
   assert.equal(calls, 3);
+});
+
+test('visibility and scheduled refresh coalesce, regardless of order or fetch completion', async () => {
+  let calls = 0;
+  let pending;
+  let hold = false;
+  const response = okJson(boardFixture([taskFixture()]));
+  const d = await bootDashboard(() => {
+    calls += 1;
+    return hold ? new Promise((resolve) => { pending = resolve; }) : response();
+  });
+  const timer = d.intervals.find((i) => i.ms === 60000).fn;
+  const visible = d.docListeners.visibilitychange[0];
+
+  hold = true;
+  d.advanceNow(60000);
+  visible();
+  timer(); // while the visibility-initiated request is in flight
+  assert.equal(calls, 2);
+  hold = false;
+  pending(await response());
+  await d.flush();
+  assert.equal(calls, 2, 'automatic refresh must not queue a follow-up');
+
+  d.advanceNow(60000);
+  timer();
+  await d.flush();
+  visible(); // after a fast interval request, but in the same event burst
+  await d.flush();
+  assert.equal(calls, 3);
+  d.advanceNow(1000);
+  visible();
+  await d.flush();
+  assert.equal(calls, 4, 'later visibility events still refresh');
 });
 
 test('round4 behavior: STALE by data age on tick, lease recomputed periodically', async () => {
@@ -285,25 +350,29 @@ test('round4 behavior: lease alerts mirror board.cjs (review waits lead, blocked
   assert.doesNotMatch(d.els['tasks-list'].text(), /lease: expired/);
 });
 
-test('round4/5 behavior: real scope overlap between different owners alerts danger; same owner warns', async () => {
+test('round4/5 behavior: scope overlaps warn only across active owners, not for same-owner or blocked work', async () => {
+  const { validateBoard } = require('../team/lib/board.cjs');
   const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const clash = boardFixture([
     taskFixture({ id: 'T-1', status: 'in_progress', owner: 'muse.h', leaseUntil: future, scope: ['team/lib'] }),
     taskFixture({ id: 'T-2', status: 'claimed', owner: 'muse.sro', leaseUntil: future, scope: ['TEAM/lib/board.cjs'] }),
   ]);
+  assert.ok(validateBoard(clash).some((error) => error.startsWith('scope conflict:')));
   const d1 = await bootDashboard(okJson(clash));
   assert.match(d1.alerts(), /Scope overlap between active tasks T-1 and T-2/);
   const sameOwner = boardFixture([
     taskFixture({ id: 'T-1', status: 'in_progress', owner: 'muse.h', leaseUntil: future, scope: ['team/lib'] }),
     taskFixture({ id: 'T-2', status: 'claimed', owner: 'muse.h', leaseUntil: future, scope: ['team/lib/board.cjs'] }),
+    taskFixture({ id: 'T-3', status: 'blocked', owner: 'muse.sro', leaseUntil: future, scope: ['team/lib'] }),
   ]);
+  assert.deepEqual(validateBoard(sameOwner), []);
   const d2 = await bootDashboard(okJson(sameOwner));
-  assert.match(d2.alerts(), /Same-owner scope overlap/);
+  assert.doesNotMatch(d2.alerts(), /scope overlap/i);
 });
 
 test('round4: example board includes muse.sro', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(content, /muse\.sro/);
+  assert.ok(/muse\.sro/.test(content), 'dashboard HTML contract failed (content withheld)');
 });
 
 // --- River round5 behavior tests.
@@ -320,6 +389,11 @@ test('round5 intake: done w/o lead, history string, duplicate canonical scope, b
     boardFixture([taskFixture({ status: 'review', owner: 'muse.h', leaseUntil: future, handoff: { summary: 42, evidence: 'e', nextStep: 'n' } })]),
     boardFixture([taskFixture({ status: 'in_progress', owner: 'muse.h', leaseUntil: '2026-12-28T20:00:00' })]),
     boardFixture([taskFixture({ status: 'in_progress', owner: 'muse.h', leaseUntil: '2026-12-28' })]),
+    boardFixture([taskFixture({ status: 'backlog', handoff: null })]),
+    ...[future, undefined].map((leaseUntil) => boardFixture([taskFixture({
+      status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', leaseUntil,
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+    })])),
     boardFixture([taskFixture({ claimedAt: [] })]),
     boardFixture([taskFixture({ selfConfirmed: 'false' })]),
   ];
@@ -341,7 +415,7 @@ test('round5 RFC3339 verdict identical under TZ=UTC and Asia/Ho_Chi_Minh', () =>
   const { execFileSync } = require('node:child_process');
   const code = `
     const fs=require('fs');const html=fs.readFileSync(process.argv[1],'utf8');
-    const m=html.match(/const RFC3339_RE[\\s\\S]*?\\n      }\\n/);eval(m[0]);
+    const m=html.match(/function parseRfc3339[\\s\\S]*?\\n      }\\n/);eval(m[0]);
     const vals=['2026-12-28T20:00:00','2026-12-28','2026-12-28T20:00:00Z','2026-12-28T20:00:00+07:00','2026-02-30T00:00:00Z'];
     console.log(vals.map(v=>Number.isFinite(parseRfc3339(v))).join(','));`;
   for (const tz of ['UTC', 'Asia/Ho_Chi_Minh']) {
@@ -376,15 +450,23 @@ test('round5 Reset transient + textarea sync: manual gone immediately, 503 keeps
   d.els['board-json-input'].value = JSON.stringify(boardFixture([taskFixture({ id: 'T-200', title: 'MANUAL task' })]));
   d.els['load-board-btn'].fire('click');
   assert.match(d.tasksText(), /MANUAL task/);
-  impl = () => new Promise(() => {}); // pending fetch: transient state
+  let resolveReset;
+  impl = () => new Promise((resolve) => { resolveReset = resolve; }); // inspect the true pending state
   d.els['reset-board-btn'].fire('click');
   assert.doesNotMatch(d.tasksText(), /MANUAL task/);
   assert.match(d.tasksText(), /Live task/);
   assert.doesNotMatch(d.els['board-json-input'].value, /MANUAL/);
   assert.match(d.badge(), /^Live Data/);
+  resolveReset(await http503());
+  await d.flush();
+  assert.match(d.badge(), /refresh failed/);
+  assert.equal(d.timeouts.size, 0);
+  d.els['load-board-btn'].fire('click');
+  assert.match(d.tasksText(), /Live task/);
+  assert.doesNotMatch(d.tasksText(), /MANUAL task/);
 });
 
-test('round5 canonical parity with board.cjs: straße!=strasse, case collides, same-owner overlap warns', async () => {
+test('round5 canonical parity with board.cjs: straße!=strasse, case collides without same-owner warnings', async () => {
   const core = require('../team/lib/board.cjs');
   const future = new Date(Date.now() + 3600e3).toISOString();
   const pairs = [
@@ -401,19 +483,24 @@ test('round5 canonical parity with board.cjs: straße!=strasse, case collides, s
   ]);
   const d = await bootDashboard(okJson(board));
   assert.doesNotMatch(d.alerts(), /Scope overlap between active tasks T-1 and T-2/);
-  assert.match(d.alerts(), /Same-owner scope overlap between tasks T-1 and T-3/);
+  assert.doesNotMatch(d.alerts(), /scope overlap/i);
 });
 
-test('round5 lease badge/alert: blocked leaseUntil null scope reserved, in_progress expiring warn', async () => {
+test('round5 lease badge/alert: blocked scope not reserved, in_progress expiring and overdue', async () => {
   const soon = new Date(Date.now() + 10 * 60 * 1000).toISOString();
   const board = boardFixture([
     taskFixture({ id: 'T-1', status: 'blocked', owner: 'muse.h', leaseUntil: null, scope: ['team/a.md'] }),
     taskFixture({ id: 'T-2', status: 'in_progress', owner: 'muse.sro', leaseUntil: soon, scope: ['team/b.md'] }),
   ]);
   const d = await bootDashboard(okJson(board));
-  assert.match(d.alerts(), /Blocked task T-1 has no leaseUntil — scope stays reserved/);
-  assert.match(d.tasksText(), /lease: none — scope reserved/);
+  assert.match(d.alerts(), /Blocked task T-1 has no leaseUntil — does not reserve scope/);
+  assert.match(d.tasksText(), /lease: none — scope not reserved/);
   const classes = [];
   (function walk(el) { classes.push(el.className); el.children.forEach(walk); }(d.els['tasks-list']));
   assert.ok(classes.filter((c) => c.includes('badge-warn')).length >= 2, 'blocked-none + expiring badges warn');
+  d.advanceNow(11 * 60000);
+  d.intervals.find((i) => i.ms === 30000).fn();
+  const badges = [];
+  (function walk(el) { if (el.textContent === 'lease: overdue') badges.push(el.className); el.children.forEach(walk); }(d.els['tasks-list']));
+  assert.deepEqual(badges, ['badge badge-danger']);
 });

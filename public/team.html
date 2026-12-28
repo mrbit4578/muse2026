@@ -422,6 +422,7 @@
       const EXAMPLE_BOARD = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"},{"id":"muse.sro","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1};
       const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
       const AUTO_REFRESH_MS = 60000;
+      const REFRESH_COALESCE_MS = 1000; // one automatic fetch for a visibility/timer burst
       const TICK_MS = 30000; // lease countdown + data-age recompute between fetches
       const STALE_AFTER_MS = 90000; // live data older than this is STALE by age alone
       const LEASE_WARN_MS = 15 * 60 * 1000;
@@ -494,19 +495,18 @@
       // leaseUntil/claimedAt/confirmedAt must be RFC3339 with explicit
       // Z/offset: naive or date-only values parse in local time, so the same
       // board would flip verdicts between UTC and Asia/Ho_Chi_Minh viewers.
-      const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
       function parseRfc3339(value) {
-        if (typeof value !== 'string' || !RFC3339_RE.test(value)) return NaN;
-        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(value);
-        const mo = Number(m[2]); const d = Number(m[3]);
-        const hh = Number(m[4]); const mi = Number(m[5]); const ss = Number(m[6]);
-        if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 59) return NaN;
-        const probe = new Date(Date.UTC(Number(m[1]), mo - 1, d));
-        if (probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) return NaN;
-        const off = /([+-])(\d{2}):(\d{2})$/.exec(value);
-        if (off && (Number(off[2]) > 14 || Number(off[3]) > 59)) return NaN;
-        const ts = Date.parse(value);
-        return Number.isFinite(ts) ? ts : NaN;
+        if (typeof value !== 'string') return NaN;
+        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+        if (!m) return NaN;
+        const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if (month < 1 || month > 12 || day < 1 || day > days[month - 1]
+            || hour > 23 || minute > 59 || second > 59) return NaN;
+        if (m[7] !== 'Z' && (Number(m[7].slice(1, 3)) > 23 || Number(m[7].slice(4, 6)) > 59)) return NaN;
+        const time = Date.parse(value);
+        return Number.isFinite(time) ? time : NaN;
       }
 
       // Commit gate: a board is rendered only after passing shape checks
@@ -542,10 +542,11 @@
           if (t.owner !== null && t.owner !== undefined && !agentIds.has(t.owner)) errors.push('task unknown owner');
           if ((ACTIVE_STATUSES.has(t.status) || t.status === 'blocked') && !t.owner) errors.push('active task without owner');
           if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) errors.push('backlog/ready owner must be null');
-          if ((t.status === 'backlog' || t.status === 'ready' || t.status === 'done') && t.leaseUntil != null) errors.push('backlog/ready/done leaseUntil must be null');
+          if ((t.status === 'backlog' || t.status === 'ready') && t.leaseUntil != null) errors.push('backlog/ready leaseUntil must be null');
+          if (t.status === 'done' && t.leaseUntil !== null) errors.push('done leaseUntil must be null');
           if (t.leaseUntil != null && !Number.isFinite(parseRfc3339(t.leaseUntil))) errors.push('leaseUntil must be RFC3339 with Z/offset');
           // claimed/in_progress/review need a live-form lease; blocked may
-          // carry leaseUntil null (board.cjs) — alerted as scope-reserved.
+          // carry leaseUntil null without reserving scope.
           if (ACTIVE_STATUSES.has(t.status) && !Number.isFinite(parseRfc3339(t.leaseUntil))) errors.push('active task without valid RFC3339 leaseUntil');
           if (t.claimedAt != null && !Number.isFinite(parseRfc3339(t.claimedAt))) errors.push('claimedAt must be RFC3339 with Z/offset or null');
           if (t.confirmedAt !== undefined && !Number.isFinite(parseRfc3339(t.confirmedAt))) errors.push('confirmedAt must be RFC3339 with Z/offset');
@@ -554,8 +555,8 @@
           if (t.project !== undefined && typeof t.project !== 'string') errors.push('project must be a string');
           if (t.acceptance !== undefined && (!Array.isArray(t.acceptance) || t.acceptance.some((x) => typeof x !== 'string'))) errors.push('acceptance must be string[]');
           if (t.history !== undefined && !Array.isArray(t.history)) errors.push('history must be an array');
-          if (t.handoff !== undefined && t.handoff !== null) {
-            if (typeof t.handoff !== 'object' || Array.isArray(t.handoff)) errors.push('handoff must be an object');
+          if (t.handoff !== undefined) {
+            if (!t.handoff || typeof t.handoff !== 'object' || Array.isArray(t.handoff)) errors.push('handoff must be an object');
             else {
               for (const f of ['summary', 'evidence', 'nextStep']) {
                 if (t.handoff[f] !== undefined && typeof t.handoff[f] !== 'string') errors.push('handoff.' + f + ' must be a string');
@@ -680,14 +681,14 @@
           } else if (LEASE_WATCH_STATUSES.has(t.status)) {
             const lease = getLeaseState(t, nowMs);
             if (t.status === 'blocked' && lease.state === 'none') {
-              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' has no leaseUntil — scope stays reserved for its owner; not reclaimable, lead/owner release to ready.' });
+              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' has no leaseUntil — does not reserve scope; not reclaimable, lead/owner release to ready.' });
             } else if (lease.state === 'invalid' || lease.state === 'none') {
               alerts.push({ level: 'danger', text: 'Task ' + id + ' (' + t.status + ') has ' + lease.state + ' leaseUntil — malformed board.' });
             } else if (t.status === 'blocked' && lease.state === 'expired') {
               // Dead lease cannot heartbeat back; blocked keeps owner, not reclaimable.
-              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' lease expired — lead/owner release to ready; blocked is not reclaimable.' });
+              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' lease expired — lead/owner release to ready; blocked is not reclaimable and does not reserve scope.' });
             } else if (t.status === 'blocked') {
-              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' (' + lease.label + ') — owner waiting; heartbeat by owner or lead/owner release to ready; not reclaimable.' });
+              alerts.push({ level: 'warn', text: 'Blocked task ' + id + ' (' + lease.label + ') — owner waiting; heartbeat by owner or lead/owner release to ready; not reclaimable and does not reserve scope.' });
             } else if (lease.state === 'expired') {
               // heartbeat() cannot resurrect a dead lease; reclaim is the path.
               alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') lease expired — reclaim needed (heartbeat cannot revive a dead lease).' });
@@ -697,20 +698,16 @@
           }
         }
 
-        const activeTasks = tasks.filter((t) => t && (ACTIVE_STATUSES.has(t.status) || t.status === 'blocked') && t.owner
-          && (t.status === 'review' || t.status === 'blocked' || getLeaseState(t, nowMs).state === 'live' || getLeaseState(t, nowMs).state === 'expiring'));
+        // board.cjs is authoritative: blocked does not reserve scope, review
+        // always reserves it, and a live claim only conflicts across owners.
+        const activeTasks = tasks.filter((t) => t && ACTIVE_STATUSES.has(t.status) && t.owner
+          && (t.status === 'review' || parseRfc3339(t.leaseUntil) > nowMs));
         for (let i = 0; i < activeTasks.length; i += 1) {
           for (let j = i + 1; j < activeTasks.length; j += 1) {
-            if (!scopeOverlap(activeTasks[i].scope, activeTasks[j].scope)) continue;
-            if (activeTasks[i].owner !== activeTasks[j].owner) {
+            if (activeTasks[i].owner !== activeTasks[j].owner && scopeOverlap(activeTasks[i].scope, activeTasks[j].scope)) {
               alerts.push({
                 level: 'danger',
                 text: 'Scope overlap between active tasks ' + (activeTasks[i].id || '?') + ' and ' + (activeTasks[j].id || '?') + '.'
-              });
-            } else {
-              alerts.push({
-                level: 'warn',
-                text: 'Same-owner scope overlap between tasks ' + (activeTasks[i].id || '?') + ' and ' + (activeTasks[j].id || '?') + ' (owner ' + activeTasks[i].owner + ') — possible double-claim.'
               });
             }
           }
@@ -823,15 +820,17 @@
                 : lease.state === 'expiring'
                   ? 'badge badge-warn'
                   : t.status === 'blocked' && (lease.state === 'expired' || lease.state === 'none')
-                    ? 'badge badge-warn' // blocked keeps owner/scope, not reclaimable
+                    ? 'badge badge-warn' // blocked keeps owner, not reclaimable
                     : (lease.state === 'expired' || lease.state === 'invalid')
                       ? 'badge badge-danger'
                       : 'badge badge-muted';
             meta.appendChild(makeEl('span', leaseCls, t.status === 'review'
               ? 'lease: awaiting lead'
               : t.status === 'blocked' && lease.state === 'none'
-                ? 'lease: none — scope reserved'
-                : lease.label));
+                ? 'lease: none — scope not reserved'
+                : t.status === 'in_progress' && lease.state === 'expired'
+                  ? 'lease: overdue'
+                  : lease.label));
             const historyCount = Array.isArray(t.history) ? t.history.length : 0;
             meta.appendChild(makeEl('span', 'badge badge-muted', 'history: ' + historyCount));
             card.appendChild(meta);
@@ -914,7 +913,7 @@
       let liveFetchInFlight = false;
       let liveRetryPending = false;
       let activeController = null;
-      let fetchSeq = 0;
+      let lastFetchStartedAt = -Infinity;
 
       function cancelInFlight() {
         liveRetryPending = false;
@@ -928,11 +927,18 @@
         if (!textareaDirty) jsonInputEl.value = JSON.stringify(board, null, 2);
       }
 
+      function refreshLive() {
+        if (document.hidden || sourceMode === 'custom' || liveFetchInFlight) return;
+        const sinceStart = Date.now() - lastFetchStartedAt;
+        if (sinceStart >= 0 && sinceStart < REFRESH_COALESCE_MS) return;
+        loadLiveOrFallback();
+      }
+
       async function loadLiveOrFallback() {
         if (sourceMode === 'custom') return;
-        if (liveFetchInFlight) { liveRetryPending = true; return; }
+        if (liveFetchInFlight) { liveRetryPending = true; return; } // explicit Reset only
         const generation = fetchGeneration;
-        const seq = ++fetchSeq;
+        lastFetchStartedAt = Date.now();
         liveFetchInFlight = true;
         clearError();
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -968,16 +974,11 @@
           renderBoard(EXAMPLE_BOARD, 'error');
         } finally {
           if (timer) clearTimeout(timer);
-          if (seq === fetchSeq) {
-            liveFetchInFlight = false;
-            if (activeController === controller) activeController = null;
-            if (liveRetryPending && sourceMode !== 'custom') { // pending = newest intent (reset during flight)
-              liveRetryPending = false;
-              loadLiveOrFallback();
-            } else {
-              liveRetryPending = false;
-            }
-          }
+          liveFetchInFlight = false;
+          if (activeController === controller) activeController = null;
+          const retry = liveRetryPending;
+          liveRetryPending = false;
+          if (retry && sourceMode !== 'custom') loadLiveOrFallback();
         }
       }
 
@@ -1005,16 +1006,12 @@
         // Timers may have been suspended while hidden: recompute wall-clock
         // age/badge first (never Live age 0s), then refetch.
         if (currentBoard) renderBoard(currentBoard, sourceMode);
-        loadLiveOrFallback();
+        refreshLive();
       });
 
       renderBoard(EXAMPLE_BOARD, 'example');
       loadLiveOrFallback();
-      setInterval(function () {
-        if (document.hidden) return;
-        if (sourceMode === 'custom') return;
-        loadLiveOrFallback();
-      }, AUTO_REFRESH_MS);
+      setInterval(refreshLive, AUTO_REFRESH_MS);
       setInterval(function () {
         // Lease countdown + stale-by-age recompute even without a fetch.
         if (currentBoard) renderBoard(currentBoard, sourceMode);

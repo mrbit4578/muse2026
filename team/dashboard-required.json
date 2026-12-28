@@ -1,0 +1,6 @@
+[
+  "team/dashboard-required.json",
+  "public/team.html",
+  "tests/team-dashboard-required.test.cjs",
+  "tests/team-dashboard.test.cjs"
+]

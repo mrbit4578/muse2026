@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.join(__dirname, '..');
 test('dashboard html + behavior test are required files (deletion fails)', () => {
-  for (const rel of ['public/team.html', 'tests/team-dashboard.test.cjs']) {
+  for (const rel of require('../team/dashboard-required.json')) {
     const p = path.join(root, rel);
     assert.ok(fs.existsSync(p) && fs.statSync(p).size > 0, 'required dashboard file missing: ' + rel);
   }
