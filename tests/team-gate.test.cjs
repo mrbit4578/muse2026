@@ -1,0 +1,88 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { BASELINE, validate, preflight, baseHasDashboard } = require('../team/team-gate.cjs');
+const root = path.resolve(__dirname, '..');
+function fixture() {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-team-gate-'));
+  for (const p of BASELINE.required) {
+    const dest = path.join(dir, p); fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, p === 'team/required-files.json' ? JSON.stringify(BASELINE) : 'fixture');
+  }
+  return dir;
+}
+function run(fn) { const dir = fixture(); try { fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); } }
+function add(dir, p) { const dest = path.join(dir, p); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, 'fixture'); }
+
+test('manifest gate fails for every required file deletion and altered manifest', () => run((dir) => {
+  assert.ok(validate(dir, {}).length >= BASELINE.tests.length);
+  for (const p of BASELINE.required) {
+    const file = path.join(dir, p); const old = fs.readFileSync(file); fs.unlinkSync(file);
+    assert.throws(() => validate(dir, {}), undefined, 'required deletion must fail');
+    fs.writeFileSync(file, old);
+  }
+  const changed = structuredClone(BASELINE); changed.tests.pop();
+  fs.writeFileSync(path.join(dir, 'team/required-files.json'), JSON.stringify(changed));
+  assert.throws(() => validate(dir, {}), undefined, 'removing test from manifest must fail');
+}));
+
+test('any dashboard artifact activates all four required files', () => run((dir) => {
+  for (const p of BASELINE.dashboard) {
+    add(dir, p);
+    assert.throws(() => validate(dir, {}), undefined, 'partial dashboard must fail');
+    fs.unlinkSync(path.join(dir, p));
+  }
+  for (const p of BASELINE.dashboard) add(dir, p);
+  const tests = validate(dir, {});
+  assert.ok(BASELINE.dashboard.filter((p) => p.endsWith('.test.cjs')).every((p) => tests.includes(p)));
+  for (const p of BASELINE.dashboard) {
+    const f = path.join(dir, p); fs.unlinkSync(f);
+    assert.throws(() => validate(dir, {}), undefined, 'dashboard deletion must fail'); add(dir, p);
+  }
+}));
+
+test('base dashboard catches deletion of every artifact; unavailable PR base fails closed', () => run((dir) => {
+  assert.throws(() => validate(dir, {}, () => true), undefined, 'base marker requires dashboard');
+  assert.throws(() => validate(dir, { GITHUB_EVENT_NAME: 'pull_request' }), undefined, 'missing PR base must fail');
+  const eventFile = path.join(dir, 'event.json');
+  fs.writeFileSync(eventFile, JSON.stringify({ pull_request: { base: { sha: 'a'.repeat(40) } } }));
+  const env = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: eventFile };
+  const git = (_cmd, args) => { if (args[2].includes(':') && !args[2].endsWith(':team/dashboard-required.json')) throw new Error('not found'); };
+  assert.ok(baseHasDashboard(dir, env, git), 'base marker must be detected');
+  assert.throws(() => baseHasDashboard(dir, env, () => { throw new Error('no commit'); }), undefined, 'unavailable commit must fail');
+}));
+
+
+test('shared preflight rejects skipped workflow, missing deletion step and either npm echo substitution', () => run((dir) => {
+  const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+  const write = (p, value) => fs.writeFileSync(path.join(dir, p), value);
+  const workflowPath = '.github/workflows/team-ci.yml';
+  const workflow = read(workflowPath);
+  const pkg = read('package.json');
+  write(workflowPath, workflow);
+  write('.github/CODEOWNERS', read('.github/CODEOWNERS'));
+  write('package.json', pkg);
+  assert.ok(preflight(dir, {}).length >= BASELINE.tests.length);
+  const runLine = workflow.includes('node team/team-gate.cjs\n')
+    ? '      - run: node team/team-gate.cjs\n'
+    : '      - run: node --test tests/team-*.test.cjs\n';
+  for (const mutated of [
+    workflow.replace('  test:\n', '  test:\n    if: ${{ false }}\n'),
+    workflow.replace('      - name: Deletion gate\n', ''),
+    workflow.replace(runLine, '      - if: ${{ false }}\n' + runLine.slice(8)),
+    workflow.replace('contents: read', 'contents: write'),
+  ]) {
+    assert.ok(mutated !== workflow, 'fixture must contain mutation target');
+    write(workflowPath, mutated);
+    assert.throws(() => preflight(dir, {}), /gate policy invalid/);
+  }
+  write(workflowPath, workflow);
+  for (const name of ['test', 'test:team']) {
+    const changed = JSON.parse(pkg);
+    changed.scripts[name] = 'echo fake green';
+    write('package.json', JSON.stringify(changed));
+    assert.throws(() => preflight(dir, {}), /gate policy invalid/);
+  }
+}));

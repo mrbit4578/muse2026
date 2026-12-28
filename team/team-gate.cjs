@@ -1,0 +1,67 @@
+'use strict';
+// The manifest is external for review, but its baseline is pinned here so that
+// removing an entry from the manifest cannot silently delete a required check.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync, execFileSync } = require('node:child_process');
+const { isDeepStrictEqual } = require('node:util');
+const { workflowOk, ownersOk, packageOk } = require('./lib/gate-policy.cjs');
+const BASELINE = {
+  required: ['.github/CODEOWNERS', '.github/workflows/team-ci.yml', 'package.json', 'team/board.json', 'team/registry.json', 'team/board.schema.json', 'team/lib/board.cjs', 'team/lib/gate-policy.cjs', 'team/required-files.json', 'team/team-gate.cjs', 'tests/team-board.test.cjs', 'tests/team-live-validate.test.cjs', 'tests/team-secret-scan.test.cjs', 'tests/team-gate.test.cjs'],
+  tests: ['tests/team-board.test.cjs', 'tests/team-live-validate.test.cjs', 'tests/team-secret-scan.test.cjs', 'tests/team-gate.test.cjs'],
+  dashboard: ['team/dashboard-required.json', 'tests/team-dashboard-required.test.cjs', 'tests/team-dashboard.test.cjs', 'public/team.html'],
+};
+function existsFile(root, name) {
+  try { return fs.lstatSync(path.join(root, name)).isFile(); } catch (_) { return false; }
+}
+function baseHasDashboard(root, env = process.env, git = execFileSync) {
+  const event = env.GITHUB_EVENT_NAME;
+  if (event !== 'pull_request' && event !== 'push') return false;
+  if (!env.GITHUB_EVENT_PATH) throw new Error('base unavailable');
+  let sha;
+  try {
+    const data = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+    sha = event === 'pull_request' ? data.pull_request.base.sha : data.before;
+  } catch (_) { throw new Error('base unavailable'); }
+  if (event === 'push' && sha === '0'.repeat(40)) return false; // first push to the ref
+  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/i.test(sha)) throw new Error('base unavailable');
+  try { git('git', ['cat-file', '-e', sha + '^{commit}'], { cwd: root, stdio: 'ignore' }); } catch (_) { throw new Error('base unavailable'); }
+  return BASELINE.dashboard.some((p) => {
+    try { git('git', ['cat-file', '-e', `${sha}:${p}`], { cwd: root, stdio: 'ignore' }); return true; } catch (_) { return false; }
+  });
+}
+function validate(root, env = process.env, inspectBase = baseHasDashboard) {
+  let manifest;
+  try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'team/required-files.json'), 'utf8')); } catch (_) { throw new Error('required manifest missing or invalid'); }
+  if (!isDeepStrictEqual(manifest, BASELINE)) throw new Error('required manifest changed');
+  if (BASELINE.required.some((p) => !existsFile(root, p))) throw new Error('required file missing');
+  const dashboard = BASELINE.dashboard.some((p) => existsFile(root, p)) || inspectBase(root, env);
+  if (dashboard && BASELINE.dashboard.some((p) => !existsFile(root, p))) throw new Error('dashboard required file missing');
+  const tests = new Set(BASELINE.tests);
+  if (dashboard) for (const p of BASELINE.dashboard) if (p.endsWith('.test.cjs')) tests.add(p);
+  for (const name of fs.readdirSync(path.join(root, 'tests'))) if (/^team-.*\.test\.cjs$/.test(name)) tests.add('tests/' + name);
+  return [...tests];
+}
+function preflight(root, env = process.env) {
+  const tests = validate(root, env);
+  const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+  if (!workflowOk(read('.github/workflows/team-ci.yml')) || !ownersOk(read('.github/CODEOWNERS'))
+      || !packageOk(JSON.parse(read('package.json')))) throw new Error('gate policy invalid');
+  return tests;
+}
+if (require.main === module) {
+  const root = path.resolve(__dirname, '..');
+  try {
+    const mode = process.argv.slice(2);
+    if (mode.length && (mode.length !== 1 || mode[0] !== '--preflight')) throw new Error('invalid gate mode');
+    const tests = preflight(root);
+    if (!mode.length) {
+      const result = spawnSync(process.execPath, ['--test', ...tests], { cwd: root, stdio: 'inherit' });
+      if (result.error || result.status !== 0) process.exitCode = 1;
+    }
+  } catch (_) {
+    console.error('Team gate: required files, PR base, or gate policy invalid (details withheld)');
+    process.exitCode = 1;
+  }
+}
+module.exports = { BASELINE, validate, preflight, baseHasDashboard };

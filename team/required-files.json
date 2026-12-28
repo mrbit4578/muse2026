@@ -1,0 +1,30 @@
+{
+  "required": [
+    ".github/CODEOWNERS",
+    ".github/workflows/team-ci.yml",
+    "package.json",
+    "team/board.json",
+    "team/registry.json",
+    "team/board.schema.json",
+    "team/lib/board.cjs",
+    "team/lib/gate-policy.cjs",
+    "team/required-files.json",
+    "team/team-gate.cjs",
+    "tests/team-board.test.cjs",
+    "tests/team-live-validate.test.cjs",
+    "tests/team-secret-scan.test.cjs",
+    "tests/team-gate.test.cjs"
+  ],
+  "tests": [
+    "tests/team-board.test.cjs",
+    "tests/team-live-validate.test.cjs",
+    "tests/team-secret-scan.test.cjs",
+    "tests/team-gate.test.cjs"
+  ],
+  "dashboard": [
+    "team/dashboard-required.json",
+    "tests/team-dashboard-required.test.cjs",
+    "tests/team-dashboard.test.cjs",
+    "public/team.html"
+  ]
+}

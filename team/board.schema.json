@@ -108,6 +108,9 @@
           },
           "selfConfirmed": {
             "type": "boolean"
+          },
+          "history": {
+            "type": "array"
           }
         },
         "required": [
@@ -116,7 +119,120 @@
           "status",
           "scope"
         ],
-        "type": "object"
+        "type": "object",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "backlog",
+                    "ready",
+                    "done"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "properties": {
+                "leaseUntil": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "done"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "leaseUntil"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "claimed",
+                    "in_progress",
+                    "review"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "leaseUntil"
+              ],
+              "properties": {
+                "leaseUntil": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "review",
+                    "done"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "handoff"
+              ],
+              "properties": {
+                "handoff": {
+                  "type": "object",
+                  "required": [
+                    "summary",
+                    "evidence",
+                    "nextStep"
+                  ],
+                  "properties": {
+                    "summary": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "evidence": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "nextStep": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "type": "array"
     },

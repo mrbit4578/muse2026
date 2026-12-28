@@ -21,7 +21,8 @@ kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
    trạng thái `claimed` với `owner` là mình trên board.
 2. **Scope rõ ràng.** Mỗi task khai `scope[]` (thư mục/file được sửa).
    Hai task active của hai agent khác nhau không được giao scope —
-   `team/lib/board.cjs` chặn ngay khi claim.
+   `team/lib/board.cjs` chặn ngay khi claim. Hai task cùng owner có thể
+   chồng scope; task `blocked` vẫn có owner nhưng không giữ scope.
 3. **Lease + heartbeat.** Claim có hạn (mặc định 120 phút). Đang làm thì
    heartbeat gia hạn **chỉ khi lease còn sống** — heartbeat không hồi sinh
    lease đã hết hạn, transition trên lease chết bị từ chối, phải claim lại.
@@ -71,20 +72,30 @@ muốn sửa ngoài scope thì xin lead mở task mới hoặc nới scope trên
 ## Chạy kiểm tra
 
 ```bash
-node --test tests/team-board.test.cjs
+npm run test:team
+npm test
 ```
 
-CI gate: `.github/workflows/team-ci.yml` chạy test trên + validate
-`board.json`/`registry.json` + quét secret (fail-closed, không in giá trị)
-mỗi PR/push chạm `team/**`. `.github/CODEOWNERS` gán owner review cho
-`team/`, test và workflow — cưỡng chế khi bật branch protection
-"Require review from Code Owners" + required check `team-ci` trên `main`.
+CI và `npm run test:team` dùng cùng `team/team-gate.cjs`; `npm test` chạy
+thêm toàn bộ suite của dự án. Gate kiểm tra danh sách file bắt buộc, schema
+Draft 2020-12 + quy tắc core, registry, và quét secret (không in giá trị).
+`done` phải có `leaseUntil: null`; handoff có thể bỏ qua trước `review`
+nhưng nếu có phải là object, không phải `null`. `review`/`done` cần đủ
+ba trường handoff. Timestamp dùng RFC3339 với `Z` hoặc offset rõ ràng.
+
+Workflow đích chạy trên mọi PR và push tới `main` với hai job `policy` và
+`test` độc lập; bản workflow cũ (path-filtered, một job `test`) vẫn nằm
+trong allowlist exact của gate cho tới khi token có scope `workflow` đẩy
+được bản mới. Gate không cần dependency ngoài. `.github/CODEOWNERS`
+gán owner review cho gate; thay đổi vô hiệu hóa toàn bộ workflow vẫn cần
+owner review hoặc check tin cậy bên ngoài. Khi bật branch protection,
+yêu cầu review từ Code Owners và cả hai check `policy` + `test`.
 
 ## Governance — quyết định của lead/owner (không tự cấu hình)
 
 Các mục sau chỉ mese.mrbit (team_lead) / hay (owner) quyết và thực thi,
 agent không tự bật/đổi: branch protection `main` (required check
-`team-ci`, Require review from Code Owners), reviewer thứ hai để
+`policy` + `test` của `team-ci`, Require review from Code Owners), reviewer thứ hai để
 CODEOWNERS cưỡng chế được (tác giả không tự approve), phân loại/xoay
 credential nếu nghi lộ, và repo public/private (private sẽ làm dashboard
 fetch raw `team/board.json` hỏng). Thứ tự merge khuyến nghị: PR CI/board
