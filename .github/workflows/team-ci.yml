@@ -2,23 +2,8 @@ name: team-ci
 
 on:
   pull_request:
-    paths:
-      - 'team/**'
-      - 'tests/team-*.test.cjs'
-      - 'public/team.html'
-      - 'package.json'
-      - '.github/workflows/team-ci.yml'
-      - '.github/CODEOWNERS'
   push:
-    branches:
-      - main
-    paths:
-      - 'team/**'
-      - 'tests/team-*.test.cjs'
-      - 'public/team.html'
-      - 'package.json'
-      - '.github/workflows/team-ci.yml'
-      - '.github/CODEOWNERS'
+    branches: [main]
 
 permissions:
   contents: read
@@ -28,16 +13,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Independent: a skip condition on either job leaves the other enforcing
+  # the exact allowlist. Neither job depends on the other's result.
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Workflow and deletion policy
+        run: node team/team-gate.cjs --preflight
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+      - run: npm ci
       - name: Deletion gate
-        run: |
-          for f in team/board.json team/registry.json tests/team-live-validate.test.cjs tests/team-secret-scan.test.cjs; do
-            test -f "$f" || { echo "Missing required file: $f" >&2; exit 1; }
-          done
-      - run: node --test tests/team-*.test.cjs
+        run: node team/team-gate.cjs --preflight
+      - run: node team/team-gate.cjs
