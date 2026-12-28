@@ -59,8 +59,8 @@ muốn sửa ngoài scope thì xin lead mở task mới hoặc nới scope trên
 
 ## File trong thư mục này
 
-- `registry.example.json` — danh sách agent + dự án (copy thành `registry.json` khi vận hành thật).
-- `board.example.json` — board mẫu đúng schema.
+- `registry.json` / `board.json` — **bản live** đang vận hành (3 agent: mese.mrbit lead, muse.h, muse.sro).
+- `registry.example.json` / `board.example.json` — bản mẫu tham chiếu.
 - `board.schema.json` — schema kiểm tra board.
 - `lib/board.cjs` — logic claim/lease/scope/handoff, thuần hàm, có test `tests/team-board.test.cjs`.
 - `ONBOARDING.md` — checklist nạp kiến thức cho Muse mới.
@@ -71,3 +71,9 @@ muốn sửa ngoài scope thì xin lead mở task mới hoặc nới scope trên
 ```bash
 node --test tests/team-board.test.cjs
 ```
+
+CI gate: `.github/workflows/team-ci.yml` chạy test trên + validate
+`board.json`/`registry.json` + quét secret (fail-closed, không in giá trị)
+mỗi PR/push chạm `team/**`. `.github/CODEOWNERS` gán owner review cho
+`team/`, test và workflow — cưỡng chế khi bật branch protection
+"Require review from Code Owners" + required check `team-ci` trên `main`.

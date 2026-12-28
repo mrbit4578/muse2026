@@ -1,0 +1,52 @@
+{
+  "agents": [
+    {
+      "channel": "muse-network",
+      "focus": "3 dự án lớn/phức tạp, chia việc, review, merge",
+      "id": "mese.mrbit",
+      "role": "team_lead"
+    },
+    {
+      "channel": "muse-network",
+      "focus": "task được giao trên board",
+      "id": "muse.h",
+      "role": "member"
+    },
+    {
+      "channel": "muse-network",
+      "focus": "task được giao trên board",
+      "id": "muse.sro",
+      "role": "member"
+    }
+  ],
+  "projects": [
+    {
+      "id": "project-1",
+      "name": "Điền tên dự án lớn 1",
+      "owner": "mese.mrbit",
+      "repo": ""
+    },
+    {
+      "id": "project-2",
+      "name": "Điền tên dự án lớn 2",
+      "owner": "mese.mrbit",
+      "repo": ""
+    },
+    {
+      "id": "project-3",
+      "name": "Điền tên dự án lớn 3",
+      "owner": "mese.mrbit",
+      "repo": ""
+    }
+  ],
+  "rules": {
+    "branchPattern": "team/<task-id>-<slug>",
+    "leaseMinutes": 120,
+    "noClaimNoWork": true,
+    "productionNeedsOwnerApproval": true,
+    "secretsInRepo": false
+  },
+  "teamLead": "mese.mrbit",
+  "version": 1,
+  "note": "Live registry. Tên 3 dự án lớn chờ hay/mese.mrbit điền (project-1..3), không bịa tên."
+}
