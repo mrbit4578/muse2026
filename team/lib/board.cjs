@@ -6,7 +6,10 @@
  *  - overlapping file scopes cannot be actively claimed by two different
  *    agents at the same time (comparison on canonical scope);
  *  - an expired lease is dead: heartbeat/transition cannot resurrect it,
- *    the task must be re-claimed;
+ *    the task must be re-claimed (claimed/in_progress only: `review` waits
+ *    on the lead and `blocked` keeps its owner, neither can be hijacked
+ *    by claiming after the lease lapses);
+ *  - scope checks fail closed: an empty/invalid scope overlaps everything;
  *  - `done` is only reached from `review` via confirmDone() by the lead.
  */
 const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
@@ -22,8 +25,9 @@ const AGENT_ID = /^[a-z0-9._-]+$/;
  */
 function canonicalScopeEntry(entry) {
   if (typeof entry !== 'string') return null;
-  let s = entry.trim().replace(/\\/g, '/');
-  if (!s || s.includes('\0') || /[*?[\]]/.test(s)) return null;
+  // NFKC folds fullwidth/compatibility forms so they cannot bypass overlap.
+  let s = entry.normalize('NFKC').trim().replace(/\\/g, '/');
+  if (!s || /[\0-\x1f\x7f]/.test(s) || /[*?[\]{}:]/.test(s)) return null;
   if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
   s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
   if (!s || s === '.') return null;
@@ -31,23 +35,44 @@ function canonicalScopeEntry(entry) {
   if (rawSegments.some((seg) => seg === '..')) return null;
   const segments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
   if (segments.length === 0) return null;
+  // Windows strips a trailing dot/space per segment and treats ':' as an
+  // alternate-data-stream separator: reject both so 'team./lib' or
+  // 'team /lib' cannot alias 'team/lib' past the overlap check.
+  if (segments.some((seg) => /[. ]$/.test(seg))) return null;
   return segments.join('/');
 }
 
 /** Comparison key: canonical + case-insensitive (safe across filesystems). */
 function scopeKey(entry) {
   const c = canonicalScopeEntry(entry);
-  return c === null ? null : c.toLowerCase();
+  // Case-insensitive on every filesystem; ß folds to ss like casefolding.
+  return c === null ? null : c.toLowerCase().replace(/ß/g, 'ss');
 }
 
-function scopeOverlap(a = [], b = []) {
-  const keysA = (Array.isArray(a) ? a : []).map(scopeKey).filter(Boolean);
-  const keysB = (Array.isArray(b) ? b : []).map(scopeKey).filter(Boolean);
+function scopeKeys(scope) {
+  if (!Array.isArray(scope) || scope.length === 0) return null;
+  const keys = scope.map(scopeKey);
+  return keys.includes(null) ? null : keys;
+}
+
+/**
+ * Fail closed: an empty, non-array or invalid scope is unknown territory,
+ * so it overlaps everything instead of silently overlapping nothing.
+ */
+function scopeOverlap(a, b) {
+  const keysA = scopeKeys(a);
+  const keysB = scopeKeys(b);
+  if (keysA === null || keysB === null) return true;
   return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
 }
 
 function leaseExpired(task, now) {
-  if (!task || (!ACTIVE.has(task.status) && task.status !== 'blocked')) return false;
+  // `review` never expires: it waits on the lead, keeps its scope reserved,
+  // and only the lead (confirm/rework/blocked) or its owner moves it on.
+  // Letting it lapse would free the scope, then rework would resurrect a
+  // second overlapping owner and wedge the board in scope conflict.
+  if (!task || task.status === 'review'
+    || (!ACTIVE.has(task.status) && task.status !== 'blocked')) return false;
   if (typeof task.leaseUntil !== 'string') return true;
   const ts = Date.parse(task.leaseUntil);
   return !Number.isFinite(ts) || ts <= now;
@@ -96,6 +121,13 @@ function validateBoard(board, now = Date.now()) {
       }
     }
     if (ACTIVE.has(t.status) && !t.owner) errors.push(`task ${t.id}: active without owner (owner is null)`);
+    if (t.status === 'blocked' && !t.owner) errors.push(`task ${t.id}: blocked without owner (owner is null)`);
+    if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) {
+      errors.push(`task ${t.id}: ${t.status} task must have owner null, got ${t.owner}`);
+    }
+    if ((t.status === 'backlog' || t.status === 'ready') && t.leaseUntil != null) {
+      errors.push(`task ${t.id}: ${t.status} task must have leaseUntil null`);
+    }
     if (ACTIVE.has(t.status) && !Number.isFinite(Date.parse(t.leaseUntil || ''))) {
       errors.push(`task ${t.id}: active without valid leaseUntil`);
     }
@@ -155,24 +187,37 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   requireBoard(board);
   if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
-  const errors = validateBoard(board, now);
+  // A pre-existing scope conflict between two other tasks must not deadlock
+  // claiming an unrelated ready task; the clash check below still guards
+  // this task's own scope, and owners/lead can release the conflicting pair.
+  const errors = validateBoard(board, now).filter((e) => {
+    const m = /^scope conflict: (.+) vs (.+)$/.exec(e);
+    return !m || m[1] === taskId || m[2] === taskId;
+  });
   if (errors.length) throw new Error(errors.join('; '));
   requireAgent(board, agentId);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
 
   const expired = leaseExpired(task, now);
+  // Only claimed/in_progress can be reclaimed. Review (awaiting lead) and
+  // blocked (owner waiting on a dependency) are never claimable, expired
+  // lease or not: claiming them would hijack the owner's handoff/work.
+  const reclaim = expired && (task.status === 'claimed' || task.status === 'in_progress');
+  if (!CLAIMABLE.has(task.status) && !reclaim
+    && !(ACTIVE.has(task.status) && !expired)) {
+    throw new Error(`task ${taskId} in status ${task.status} cannot be claimed`
+      + (task.status === 'review' ? ' (awaiting lead confirmation)'
+        : task.status === 'blocked' ? ' (blocked tasks keep their owner; lead/owner releases to ready)' : ''));
+  }
+  if (task.status === 'review') {
+    throw new Error(`task ${taskId} in status review cannot be claimed (awaiting lead confirmation)`);
+  }
   // Idempotent re-claim: same owner, lease still live -> no mutation at all
   // (status, lease and history stay exactly as they were).
   if (ACTIVE.has(task.status) && task.owner === agentId && !expired) return task;
   if (ACTIVE.has(task.status) && task.owner !== agentId && !expired) {
     throw new Error(`task ${taskId} already owned by ${task.owner}`);
-  }
-  const reclaim = expired && (task.status === 'claimed' || task.status === 'in_progress'
-    || task.status === 'review' || task.status === 'blocked');
-  if (!CLAIMABLE.has(task.status) && !reclaim) {
-    throw new Error(`task ${taskId} in status ${task.status} cannot be claimed`
-      + (task.status === 'review' ? ' (awaiting lead confirmation)' : ''));
   }
   const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
     && t.owner && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
@@ -199,7 +244,8 @@ function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
     if (!t) continue;
     // Only live leases renew. An expired/missing/invalid lease stays dead (re-claim
     // instead); `review` waits on the lead, so it is not heartbeated.
-    if ((t.status === 'claimed' || t.status === 'in_progress')
+    // `blocked` does heartbeat: its owner is alive, just waiting.
+    if ((t.status === 'claimed' || t.status === 'in_progress' || t.status === 'blocked')
       && t.owner === agentId && !leaseExpired(t, now)) {
       t.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
       renewed += 1;
@@ -230,11 +276,21 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (task.status === 'backlog' && status === 'ready') { // lead publishes work
     if (!isLead) throw new Error(`only the team_lead can move backlog -> ready, ${agentId} is not lead`);
   } else if (!task.owner) {
-    throw new Error(`task ${taskId} has no owner (owner is null); claim it first`);
-  } else if (task.owner !== agentId && !(isLead && task.status === 'review')) {
+    // Lead rescue: an ownerless blocked task would otherwise be stuck
+    // forever (not claimable, nobody can transition it).
+    if (!(isLead && task.status === 'blocked' && status === 'ready')) {
+      throw new Error(`task ${taskId} has no owner (owner is null); claim it first`);
+    }
+  } else if (task.owner !== agentId
+    && !(isLead && (task.status === 'review'
+      // Lead rescue release: blocked or expired-lease work back to ready.
+      || (status === 'ready' && (task.status === 'blocked' || leaseExpired(task, now)))))) {
     throw new Error(`task ${taskId} is owned by ${task.owner}, not ${agentId}`);
   }
-  if (leaseExpired(task, now) && task.status !== 'review') {
+  // Releasing to ready is always allowed for owner/lead, even on a dead
+  // lease: giving work back cannot resurrect ownership, and refusing it
+  // deadlocks blocked/expired tasks that nobody may claim.
+  if (leaseExpired(task, now) && task.status !== 'review' && status !== 'ready') {
     throw new Error(`task ${taskId} lease expired at ${task.leaseUntil}; re-claim before transitioning`);
   }
   if (!(TRANSITIONS[task.status] || []).includes(status)) {
@@ -249,6 +305,13 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
     task.handoff = { ...handoff, by: agentId, at: new Date(now).toISOString() };
   }
   const fromReview = task.status === 'review';
+  if (fromReview && status === 'in_progress') {
+    // Rework re-enters active work: it must not collide with a scope that
+    // was claimed meanwhile (fail-closed overlap included).
+    const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
+      && t.owner && t.owner !== task.owner && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+    if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}; resolve before rework`);
+  }
   if (fromReview && status === 'in_progress' && !validLeaseMinutes(leaseMinutes)) {
     throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   }

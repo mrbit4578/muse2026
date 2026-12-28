@@ -155,7 +155,7 @@ test('backlog -> ready is lead-only', () => {
   claimTask(b, 'T1', 'muse.h', NOW);
 });
 
-test('LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes, reclaim review/blocked', () => {
+test('LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes', () => {
   const b = board();
   b.tasks[0] = { ...b.tasks[0], status: 'claimed', owner: 'muse.h', leaseUntil: null };
   assert.equal(heartbeat(b, 'muse.h', NOW, 60), 0);
@@ -167,24 +167,15 @@ test('LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes, reclaim revie
   assert.throws(() => claimTask(b, 'T2', 'muse.h', NOW, 0), /leaseMinutes must be > 0/);
   assert.throws(() => claimTask(b, 'T2', 'muse.h', NOW, Infinity), /leaseMinutes must be > 0/);
 
-  // Reclaim expired review and blocked tasks
-  const c = board();
-  c.tasks[0] = { ...c.tasks[0], status: 'review', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString(), handoff: HANDOFF };
-  claimTask(c, 'T1', 'muse.sro', NOW, 60);
-  assert.equal(c.tasks[0].owner, 'muse.sro');
-  assert.equal(c.tasks[0].status, 'claimed');
-
-  c.tasks[1] = { ...c.tasks[1], status: 'blocked', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString() };
-  claimTask(c, 'T2', 'muse.sro', NOW, 60);
-  assert.equal(c.tasks[1].owner, 'muse.sro');
-  assert.equal(c.tasks[1].status, 'claimed');
+  // Expired review/blocked are NOT reclaimable (see hijack test below).
 });
 
 test('NULL: malformed board/agents/tasks do not throw TypeError', () => {
   assert.ok(validateBoard(null, NOW).length > 0);
   assert.ok(validateBoard({ agents: null, tasks: null }, NOW).length > 0);
-  assert.equal(scopeOverlap(null, ['team']), false);
-  assert.equal(scopeOverlap(['team'], [null, 123]), false);
+  // Fail closed: unknown/invalid scope overlaps everything.
+  assert.equal(scopeOverlap(null, ['team']), true);
+  assert.equal(scopeOverlap(['team'], [null, 123]), true);
   assert.throws(() => claimTask(null, 'T1', 'muse.h', NOW), /board must have agents/);
   assert.throws(() => heartbeat(null, 'muse.h', NOW), /board must have agents/);
   assert.throws(() => transition(null, 'T1', 'muse.h', 'in_progress', null, NOW), /board must have agents/);
@@ -216,3 +207,96 @@ test('SCOPE: ./ segments, [ ] wildcards, and prefix boundary', () => {
   assert.equal(scopeOverlap(['./team//lib/'], ['TEAM/lib/x']), true);
 });
 
+
+test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () => {
+  const c = board();
+  c.tasks[0] = { ...c.tasks[0], status: 'review', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString(), handoff: HANDOFF };
+  assert.throws(() => claimTask(c, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*awaiting lead/);
+  assert.equal(c.tasks[0].owner, 'muse.h');
+  // Lead can still confirm long after the lease timestamp passes.
+  confirmDone(c, 'T1', 'mese.mrbit', NOW + 86400000);
+  assert.equal(c.tasks[0].status, 'done');
+
+  const d = board();
+  d.tasks[0] = { ...d.tasks[0], status: 'blocked', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString() };
+  assert.throws(() => claimTask(d, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*blocked/);
+  assert.equal(d.tasks[0].owner, 'muse.h');
+  // No deadlock: owner releases expired blocked work, then it is claimable.
+  transition(d, 'T1', 'muse.h', 'ready', null, NOW);
+  assert.equal(d.tasks[0].owner, null);
+  claimTask(d, 'T1', 'muse.sro', NOW, 60);
+  assert.equal(d.tasks[0].owner, 'muse.sro');
+});
+
+test('BLOCKER Gemini: blocked heartbeat keeps owner, lead rescue release', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60);
+  transition(b, 'T1', 'muse.h', 'blocked', null, NOW);
+  assert.equal(heartbeat(b, 'muse.h', NOW + 30 * 60000, 60), 1);
+  assert.throws(() => claimTask(b, 'T1', 'muse.sro', NOW + 30 * 60000), /cannot be claimed/);
+  // Lead can release someone else's blocked task; a member cannot.
+  assert.throws(() => transition(b, 'T1', 'muse.sro', 'ready', null, NOW), /owned by muse\.h/);
+  transition(b, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  assert.equal(b.tasks[0].owner, null);
+  // Ownerless blocked (corrupt board) is lead-rescuable, and flagged.
+  const c = board();
+  c.tasks[0] = { ...c.tasks[0], status: 'blocked', owner: null, leaseUntil: null };
+  assert.match(validateBoard(c, NOW).join(), /blocked without owner/);
+  transition(c, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  assert.equal(c.tasks[0].status, 'ready');
+});
+
+test('BLOCKER Gemini: review scope stays reserved, rework cannot collide', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW, 60); // scope team
+  transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
+  transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
+  // Lease timestamp passes while awaiting lead: overlapping ready task
+  // still cannot claim (no scope freeing, no later rework collision).
+  assert.throws(() => claimTask(b, 'T2', 'muse.sro', NOW + 86400000), /scope overlaps/);
+  claimTask(b, 'T3', 'muse.sro', NOW + 86400000); // unrelated docs/ is fine
+  transition(b, 'T1', 'mese.mrbit', 'in_progress', null, NOW + 86400000, 60);
+  assert.deepEqual(validateBoard(b, NOW + 86400000), []);
+});
+
+test('BLOCKER Gemini: pre-existing scope conflict does not deadlock ready claim', () => {
+  const b = board();
+  const live = new Date(NOW + 3600000).toISOString();
+  b.tasks[0] = { ...b.tasks[0], status: 'in_progress', owner: 'muse.h', leaseUntil: live };
+  b.tasks[1] = { ...b.tasks[1], status: 'in_progress', owner: 'muse.sro', leaseUntil: live };
+  assert.match(validateBoard(b, NOW).join(), /scope conflict: T1 vs T2/);
+  claimTask(b, 'T3', 'muse.h', NOW); // unrelated ready task still claimable
+  assert.equal(b.tasks[2].owner, 'muse.h');
+  // The conflicting pair can still be released to resolve the board.
+  transition(b, 'T2', 'muse.sro', 'ready', null, NOW);
+  assert.deepEqual(validateBoard(b, NOW), []);
+});
+
+test('BLOCKER Gemini: scopeOverlap fails closed, case/alias forms collide', () => {
+  for (const bad of [null, undefined, [], [''], ['../team'], ['team/*'], [42], 'team']) {
+    assert.equal(scopeOverlap(bad, ['docs']), true, JSON.stringify(bad));
+    assert.equal(scopeOverlap(['docs'], bad), true, JSON.stringify(bad));
+  }
+  assert.equal(scopeOverlap(['TEAM/LIB'], ['team/lib/x']), true); // case
+  assert.equal(scopeOverlap(['ＴＥＡＭ/lib'], ['team/lib']), true); // fullwidth NFKC
+  assert.equal(scopeOverlap(['straße'], ['STRASSE/x']), true); // ß casefold
+  assert.equal(canonicalScopeEntry('team./lib'), null); // Windows trailing dot
+  assert.equal(canonicalScopeEntry('team /lib'), null); // Windows trailing space
+  assert.equal(canonicalScopeEntry('team/lib:ads'), null); // ADS colon
+  assert.equal(canonicalScopeEntry('team/{a,b}'), null); // brace glob
+  assert.equal(scopeOverlap(['team./lib'], ['docs']), true); // invalid => closed
+  const b = board();
+  b.tasks[0].scope = ['TEAM'];
+  claimTask(b, 'T1', 'muse.h', NOW);
+  assert.throws(() => claimTask(b, 'T2', 'muse.sro', NOW), /scope overlaps/);
+});
+
+test('BLOCKER Gemini: ready/backlog must be ownerless (no ready hijack)', () => {
+  const b = board();
+  b.tasks[0].owner = 'muse.h';
+  assert.match(validateBoard(b, NOW).join(), /ready task must have owner null/);
+  assert.throws(() => claimTask(b, 'T1', 'muse.sro', NOW), /owner null/);
+  const c = board();
+  c.tasks[0] = { ...c.tasks[0], status: 'backlog', leaseUntil: new Date(NOW + 60000).toISOString() };
+  assert.match(validateBoard(c, NOW).join(), /backlog task must have leaseUntil null/);
+});

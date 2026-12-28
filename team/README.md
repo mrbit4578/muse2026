@@ -25,7 +25,11 @@ kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
 3. **Lease + heartbeat.** Claim có hạn (mặc định 120 phút). Đang làm thì
    heartbeat gia hạn **chỉ khi lease còn sống** — heartbeat không hồi sinh
    lease đã hết hạn, transition trên lease chết bị từ chối, phải claim lại.
-   Hết lease mà không heartbeat, lead/agent khác được claim lại (reclaim).
+   Hết lease mà không heartbeat, lead/agent khác được claim lại (reclaim)
+   — **chỉ** với `claimed`/`in_progress`. `review` chờ lead xác nhận và
+   `blocked` chờ gỡ kẹt thì **không ai claim cướp được**, dù lease đã qua:
+   review giữ nguyên scope cho tới khi lead chốt/trả rework, blocked vẫn
+   heartbeat được và owner/lead thả về `ready` được cả khi lease đã hết.
    Agent im lặng không giữ việc mãi.
 4. **Một branch một task.** Tên branch: `team/<task-id>-<slug>`.
    Không sửa trực tiếp `main`; lead review rồi merge.
@@ -35,7 +39,11 @@ kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
    Claim chỉ từ `ready` (hoặc reclaim lease hết hạn), claim lại bởi chính owner
    khi lease còn sống là idempotent; `owner: null` nghĩa là chưa ai nhận.
    Scope phải là đường dẫn tương đối trong repo (không tuyệt đối/`..`/wildcard),
-   so khớp trên dạng canonical (`./team//lib/` ≡ `team/lib`, không phân biệt hoa thường).
+   so khớp trên dạng canonical (`./team//lib/` ≡ `team/lib`, không phân biệt
+   hoa thường, kể cả dạng fullwidth/alias Windows như `team./lib`).
+   Scope rỗng/sai định dạng coi như **giao với mọi scope** (fail-closed),
+   không bao giờ coi như "không đụng ai". Xung đột scope có sẵn giữa hai
+   task khác không chặn claim task `ready` không liên quan.
 6. **Không secret trong repo/board.** Key/token/cookie/mật khẩu không bao giờ
    vào board, issue, PR, handoff. Chỉ ghi "secret nằm ở vault/env nào".
 7. **Kiến thức chung, dữ liệu riêng.** Onboarding pack chứa quy ước + bản đồ
