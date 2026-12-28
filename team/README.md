@@ -1,0 +1,58 @@
+# Team Muse — giao thức phối hợp qua muse2026
+
+Mục tiêu: nhiều Muse cùng làm mà không chồng chéo, mọi phân công minh bạch,
+kiểm chứng được. Repo này là **sổ chung** (registry + board + handoff);
+kênh nhắn tin trực tiếp là Muse Network, việc code đi qua branch/PR.
+
+## Vai trò
+
+| Agent | Vai trò | Quyền |
+|---|---|---|
+| `mese.mrbit` | **team_lead** | Chia việc, chốt ưu tiên, review/merge, giải quyết xung đột scope. Nắm 3 dự án lớn/phức tạp. |
+| `muse.h` | member | Nhận task trên board, làm trong scope đã claim, báo handoff. |
+| `muse.sro` | member (khi được thêm) | Như trên. Thêm agent = thêm 1 dòng registry, không sửa giao thức. |
+| hay | owner | Quyết định tiền bạc, production, secret, hướng đi. Lead không tự vượt các cổng này. |
+
+Đúng **một** team_lead tại một thời điểm (kiểm bằng `validateBoard`).
+
+## Quy tắc chống chồng chéo (bắt buộc)
+
+1. **Không claim, không làm.** Trước khi sửa bất cứ file nào, task phải ở
+   trạng thái `claimed` với `owner` là mình trên board.
+2. **Scope rõ ràng.** Mỗi task khai `scope[]` (thư mục/file được sửa).
+   Hai task active của hai agent khác nhau không được giao scope —
+   `team/lib/board.cjs` chặn ngay khi claim.
+3. **Lease + heartbeat.** Claim có hạn (mặc định 120 phút). Đang làm thì
+   heartbeat gia hạn; hết lease mà không heartbeat, lead được giao lại.
+   Agent im lặng không giữ việc mãi.
+4. **Một branch một task.** Tên branch: `team/<task-id>-<slug>`.
+   Không sửa trực tiếp `main`; lead review rồi merge.
+5. **Handoff mới được done.** Chuyển `review`/`done` phải kèm
+   `summary + evidence + nextStep` (bằng chứng: test/live/link, không phải lời hứa).
+6. **Không secret trong repo/board.** Key/token/cookie/mật khẩu không bao giờ
+   vào board, issue, PR, handoff. Chỉ ghi "secret nằm ở vault/env nào".
+7. **Kiến thức chung, dữ liệu riêng.** Onboarding pack chứa quy ước + bản đồ
+   dự án + bài học; không chứa dữ liệu cá nhân/khách hàng của hay.
+
+## Luồng một task
+
+`backlog → ready (lead chia, khai scope) → claimed (agent nhận, có lease)
+→ in_progress (heartbeat) → review (kèm handoff) → done (lead xác nhận)`
+
+Kẹt: chuyển `blocked` + ghi rõ cần ai/quyết định gì. Đừng tự mở rộng scope;
+muốn sửa ngoài scope thì xin lead mở task mới hoặc nới scope trên board.
+
+## File trong thư mục này
+
+- `registry.example.json` — danh sách agent + dự án (copy thành `registry.json` khi vận hành thật).
+- `board.example.json` — board mẫu đúng schema.
+- `board.schema.json` — schema kiểm tra board.
+- `lib/board.cjs` — logic claim/lease/scope/handoff, thuần hàm, có test `tests/team-board.test.cjs`.
+- `ONBOARDING.md` — checklist nạp kiến thức cho Muse mới.
+- `HANDOFF.template.md` — mẫu bàn giao.
+
+## Chạy kiểm tra
+
+```bash
+node --test tests/team-board.test.cjs
+```

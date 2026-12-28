@@ -1,0 +1,1 @@
+{"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1}
