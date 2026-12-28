@@ -574,6 +574,9 @@
           }
           // done only via lead confirmDone: confirmedBy must be the lead.
           if (t.status === 'done' && t.confirmedBy !== leadId) errors.push('done without lead confirmation (confirmedBy must be team_lead)');
+          if (t.status === 'done' && (!Array.isArray(t.history) || !t.history.some((h) => h && typeof h === 'object' && h.event === 'done' && h.by === leadId && Number.isFinite(parseRfc3339(h.at))))) {
+            errors.push('done without lead confirmation in history');
+          }
           const keys = scopeKeys(t.scope);
           if (keys === null) errors.push('task scope invalid');
           else if (new Set(keys).size !== keys.length) errors.push('duplicate canonical scope entry');

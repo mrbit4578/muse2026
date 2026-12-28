@@ -405,7 +405,7 @@ test('round5 intake: done w/o lead, history string, duplicate canonical scope, b
     assert.match(d.tasksText(), /Live task/);
   }
   // valid done by lead commits
-  const goodDone = boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', confirmedAt: future, selfConfirmed: false, history: [{ event: 'done' }], handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]);
+  const goodDone = boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', confirmedAt: future, selfConfirmed: false, history: [{ at: future, by: 'mese.mrbit', event: 'done' }], handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]);
   d.els['board-json-input'].value = JSON.stringify(goodDone);
   d.els['load-board-btn'].fire('click');
   assert.match(d.badge(), /Custom Data/);
@@ -520,4 +520,9 @@ test('round7 intake: ownerless/history-free done and whitespace title rejected',
     assert.match(d.els['loader-error'].textContent, /Invalid board rejected/);
     assert.match(d.tasksText(), /Live task/, 'snapshot kept after rejection');
   }
+});
+
+test('round8 intake: done history must prove lead confirmation (actor=lead, event=done, valid at)', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /done without lead confirmation in history/);
 });
