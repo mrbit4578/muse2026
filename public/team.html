@@ -404,7 +404,7 @@
         <textarea id="board-json-input" spellcheck="false" placeholder='{"version":1,"agents":[...],"tasks":[...]}'></textarea>
         <div class="controls-row">
           <button id="load-board-btn" type="button" class="primary">Load JSON</button>
-          <button id="reset-board-btn" type="button">Reset to Example</button>
+          <button id="reset-board-btn" type="button">Reset / Retry Live</button>
         </div>
         <div id="loader-error" class="error-banner hidden" role="alert"></div>
       </section>
@@ -500,17 +500,55 @@
           });
         }
 
-        const agentIds = new Set(agents.filter((a) => a && typeof a.id === 'string').map((a) => a.id));
+        const seenAgentIds = new Set();
+        for (const a of agents) {
+          if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id) continue;
+          if (seenAgentIds.has(a.id)) {
+            alerts.push({ level: 'danger', text: 'Duplicate agent id: ' + a.id + '.' });
+          }
+          seenAgentIds.add(a.id);
+        }
+
+        const agentIds = seenAgentIds;
+        const seenTaskIds = new Set();
 
         for (const t of tasks) {
           if (!t || typeof t !== 'object') continue;
           const id = t.id || '(no-id)';
+
+          if (typeof t.id === 'string' && t.id) {
+            if (seenTaskIds.has(t.id)) {
+              alerts.push({ level: 'danger', text: 'Duplicate task id: ' + t.id + '.' });
+            }
+            seenTaskIds.add(t.id);
+          }
+
+          if (typeof t.status !== 'string' || !STATUSES.includes(t.status)) {
+            alerts.push({ level: 'danger', text: 'Task ' + id + ' has invalid status: ' + String(t.status) + '.' });
+          }
 
           if (t.status === 'ready' && (t.owner === null || t.owner === undefined || t.owner === '')) {
             alerts.push({
               level: 'warn',
               text: 'Task ' + id + ' is ready but unclaimed (owner: null).'
             });
+          }
+
+          if (ACTIVE_STATUSES.has(t.status) && !t.owner) {
+            alerts.push({
+              level: 'danger',
+              text: 'Active task ' + id + ' (' + t.status + ') has no owner.'
+            });
+          }
+
+          if (t.status === 'review') {
+            const h = t.handoff;
+            if (!h || typeof h !== 'object' || !String(h.summary || '').trim() || !String(h.evidence || '').trim() || !String(h.nextStep || '').trim()) {
+              alerts.push({
+                level: 'danger',
+                text: 'Task ' + id + ' is in review without complete handoff (summary/evidence/nextStep).'
+              });
+            }
           }
 
           if (t.owner !== null && t.owner !== undefined && !agentIds.has(t.owner)) {
@@ -721,10 +759,19 @@
         renderBoard(parsed, false);
       });
 
+      let liveFetchInFlight = false;
+
       async function loadLiveOrFallback() {
+        if (liveFetchInFlight) return;
+        liveFetchInFlight = true;
         clearError();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(function () { controller.abort(); }, 8000) : null;
         try {
-          const res = await fetch(LIVE_BOARD_URL, { cache: 'no-store' });
+          const res = await fetch(LIVE_BOARD_URL, {
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined
+          });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const parsed = await res.json();
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.agents) || !Array.isArray(parsed.tasks)) {
@@ -744,6 +791,9 @@
           }
           jsonInputEl.value = JSON.stringify(EXAMPLE_BOARD, null, 2);
           renderBoard(EXAMPLE_BOARD, true);
+        } finally {
+          if (timer) clearTimeout(timer);
+          liveFetchInFlight = false;
         }
       }
 

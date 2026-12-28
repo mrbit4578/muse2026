@@ -61,3 +61,16 @@ test('river round2: auto-refresh, stale-live, lease expiring alerts', () => {
   assert.match(content, /last-updated/);
   assert.match(content, /Custom Data \(pasted JSON\)/);
 });
+
+test('hardening: in-flight guard, AbortController timeout, and malformed/alert checks', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /liveFetchInFlight/);
+  assert.match(content, /AbortController/);
+  assert.match(content, /8000/);
+  assert.match(content, /Duplicate agent id/);
+  assert.match(content, /Duplicate task id/);
+  assert.match(content, /invalid status/);
+  assert.match(content, /has no owner/);
+  assert.match(content, /without complete handoff/);
+});
+
