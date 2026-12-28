@@ -154,3 +154,65 @@ test('backlog -> ready is lead-only', () => {
   transition(b, 'T1', 'mese.mrbit', 'ready', null, NOW);
   claimTask(b, 'T1', 'muse.h', NOW);
 });
+
+test('LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes, reclaim review/blocked', () => {
+  const b = board();
+  b.tasks[0] = { ...b.tasks[0], status: 'claimed', owner: 'muse.h', leaseUntil: null };
+  assert.equal(heartbeat(b, 'muse.h', NOW, 60), 0);
+  assert.equal(b.tasks[0].leaseUntil, null);
+  assert.throws(() => transition(b, 'T1', 'muse.h', 'in_progress', null, NOW), /lease expired/);
+  assert.match(validateBoard(b, NOW).join(), /active without valid leaseUntil/);
+
+  assert.throws(() => claimTask(b, 'T2', 'muse.h', NaN, 60), /now must be a valid timestamp/);
+  assert.throws(() => claimTask(b, 'T2', 'muse.h', NOW, 0), /leaseMinutes must be > 0/);
+  assert.throws(() => claimTask(b, 'T2', 'muse.h', NOW, Infinity), /leaseMinutes must be > 0/);
+
+  // Reclaim expired review and blocked tasks
+  const c = board();
+  c.tasks[0] = { ...c.tasks[0], status: 'review', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString(), handoff: HANDOFF };
+  claimTask(c, 'T1', 'muse.sro', NOW, 60);
+  assert.equal(c.tasks[0].owner, 'muse.sro');
+  assert.equal(c.tasks[0].status, 'claimed');
+
+  c.tasks[1] = { ...c.tasks[1], status: 'blocked', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString() };
+  claimTask(c, 'T2', 'muse.sro', NOW, 60);
+  assert.equal(c.tasks[1].owner, 'muse.sro');
+  assert.equal(c.tasks[1].status, 'claimed');
+});
+
+test('NULL: malformed board/agents/tasks do not throw TypeError', () => {
+  assert.ok(validateBoard(null, NOW).length > 0);
+  assert.ok(validateBoard({ agents: null, tasks: null }, NOW).length > 0);
+  assert.equal(scopeOverlap(null, ['team']), false);
+  assert.equal(scopeOverlap(['team'], [null, 123]), false);
+  assert.throws(() => claimTask(null, 'T1', 'muse.h', NOW), /board must have agents/);
+  assert.throws(() => heartbeat(null, 'muse.h', NOW), /board must have agents/);
+  assert.throws(() => transition(null, 'T1', 'muse.h', 'in_progress', null, NOW), /board must have agents/);
+  assert.throws(() => confirmDone(null, { taskId: 'T1', by: 'mese.mrbit', now: NOW }), /board must have agents/);
+});
+
+test('LEAD: confirmDone object-arg form and agent validation', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW);
+  transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
+  transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
+  confirmDone(b, { taskId: 'T1', by: 'mese.mrbit', now: NOW + 1000 });
+  assert.equal(b.tasks[0].status, 'done');
+  assert.equal(b.tasks[0].leaseUntil, null);
+  assert.equal(b.tasks[0].history.at(-1).event, 'done');
+
+  const dup = board();
+  dup.agents.push({ id: 'muse.h', role: 'member' });
+  assert.match(validateBoard(dup, NOW).join(), /duplicate agent/);
+  const badRole = board();
+  badRole.agents[1].role = 'admin';
+  assert.match(validateBoard(badRole, NOW).join(), /bad role/);
+});
+
+test('SCOPE: ./ segments, [ ] wildcards, and prefix boundary', () => {
+  assert.equal(canonicalScopeEntry('team/./lib/'), 'team/lib');
+  assert.equal(canonicalScopeEntry('team/[a]'), null);
+  assert.equal(scopeOverlap(['team'], ['team2']), false);
+  assert.equal(scopeOverlap(['./team//lib/'], ['TEAM/lib/x']), true);
+});
+

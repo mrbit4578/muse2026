@@ -50,9 +50,19 @@
           "id": {
             "type": "string"
           },
+          "claimedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "leaseUntil": {
             "format": "date-time",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "owner": {
             "type": [

@@ -23,12 +23,14 @@ const AGENT_ID = /^[a-z0-9._-]+$/;
 function canonicalScopeEntry(entry) {
   if (typeof entry !== 'string') return null;
   let s = entry.trim().replace(/\\/g, '/');
-  if (!s || s.includes('\0') || /[*?]/.test(s)) return null;
+  if (!s || s.includes('\0') || /[*?[\]]/.test(s)) return null;
   if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
-  s = s.replace(/\/{2,}/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
   if (!s || s === '.') return null;
-  const segments = s.split('/');
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null;
+  const rawSegments = s.split('/');
+  if (rawSegments.some((seg) => seg === '..')) return null;
+  const segments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
+  if (segments.length === 0) return null;
   return segments.join('/');
 }
 
@@ -45,12 +47,18 @@ function scopeOverlap(a = [], b = []) {
 }
 
 function leaseExpired(task, now) {
-  return ACTIVE.has(task.status) && Boolean(task.leaseUntil)
-    && Number.isFinite(Date.parse(task.leaseUntil)) && Date.parse(task.leaseUntil) <= now;
+  if (!task || (!ACTIVE.has(task.status) && task.status !== 'blocked')) return false;
+  if (typeof task.leaseUntil !== 'string') return true;
+  const ts = Date.parse(task.leaseUntil);
+  return !Number.isFinite(ts) || ts <= now;
 }
 
 function validLeaseMinutes(leaseMinutes) {
   return Number.isFinite(leaseMinutes) && leaseMinutes > 0;
+}
+
+function validNow(now) {
+  return Number.isFinite(now);
 }
 
 function validateBoard(board, now = Date.now()) {
@@ -131,6 +139,12 @@ function validateBoard(board, now = Date.now()) {
   return errors;
 }
 
+function requireBoard(board) {
+  if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
+    throw new Error('board must have agents[] and tasks[]');
+  }
+}
+
 function requireAgent(board, agentId) {
   const agent = board.agents.find((a) => a && a.id === agentId);
   if (!agent) throw new Error(`unknown agent: ${agentId}`);
@@ -138,11 +152,13 @@ function requireAgent(board, agentId) {
 }
 
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
+  requireBoard(board);
+  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   const errors = validateBoard(board, now);
   if (errors.length) throw new Error(errors.join('; '));
   requireAgent(board, agentId);
-  const task = board.tasks.find((t) => t.id === taskId);
+  const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
 
   const expired = leaseExpired(task, now);
@@ -152,12 +168,13 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   if (ACTIVE.has(task.status) && task.owner !== agentId && !expired) {
     throw new Error(`task ${taskId} already owned by ${task.owner}`);
   }
-  const reclaim = expired && (task.status === 'claimed' || task.status === 'in_progress');
+  const reclaim = expired && (task.status === 'claimed' || task.status === 'in_progress'
+    || task.status === 'review' || task.status === 'blocked');
   if (!CLAIMABLE.has(task.status) && !reclaim) {
     throw new Error(`task ${taskId} in status ${task.status} cannot be claimed`
       + (task.status === 'review' ? ' (awaiting lead confirmation)' : ''));
   }
-  const clash = board.tasks.find((t) => t.id !== taskId && ACTIVE.has(t.status)
+  const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
     && t.owner && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
   if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}`);
 
@@ -167,17 +184,20 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   task.status = 'claimed';
   task.claimedAt = new Date(now).toISOString();
   task.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
-  task.history = [...(task.history || []),
+  task.history = [...(Array.isArray(task.history) ? task.history : []),
     { at: task.claimedAt, by: agentId, event: reclaim ? 'reclaim' : 'claim', ...(previousOwner ? { previousOwner } : {}) }];
   return task;
 }
 
 function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
+  requireBoard(board);
+  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   requireAgent(board, agentId);
   let renewed = 0;
   for (const t of board.tasks) {
-    // Only live leases renew. An expired lease stays expired (re-claim
+    if (!t) continue;
+    // Only live leases renew. An expired/missing/invalid lease stays dead (re-claim
     // instead); `review` waits on the lead, so it is not heartbeated.
     if ((t.status === 'claimed' || t.status === 'in_progress')
       && t.owner === agentId && !leaseExpired(t, now)) {
@@ -199,12 +219,14 @@ const TRANSITIONS = {
 };
 
 function transition(board, taskId, agentId, status, handoff, now = Date.now(), leaseMinutes = 120) {
+  requireBoard(board);
+  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   requireAgent(board, agentId);
-  const task = board.tasks.find((t) => t.id === taskId);
+  const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
   if (!STATUSES.includes(status)) throw new Error(`bad status: ${status}`);
   if (status === 'done') throw new Error('done requires lead confirmation via confirmDone() from review');
-  const isLead = board.agents.some((a) => a.id === agentId && a.role === 'team_lead');
+  const isLead = board.agents.some((a) => a && a.id === agentId && a.role === 'team_lead');
   if (task.status === 'backlog' && status === 'ready') { // lead publishes work
     if (!isLead) throw new Error(`only the team_lead can move backlog -> ready, ${agentId} is not lead`);
   } else if (!task.owner) {
@@ -235,15 +257,23 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (fromReview && status === 'in_progress') { // rework gets a fresh lease
     task.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
   }
-  task.history = [...(task.history || []), { at: new Date(now).toISOString(), by: agentId, event: status }];
+  task.history = [...(Array.isArray(task.history) ? task.history : []), { at: new Date(now).toISOString(), by: agentId, event: status }];
   return task;
 }
 
 /** Lead-only gate: review -> done. Idempotent for the same lead. */
-function confirmDone(board, taskId, leadId, now = Date.now()) {
+function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
+  requireBoard(board);
+  let taskId = taskIdOrOpts;
+  if (taskIdOrOpts && typeof taskIdOrOpts === 'object') {
+    taskId = taskIdOrOpts.taskId;
+    leadId = taskIdOrOpts.by;
+    now = taskIdOrOpts.now !== undefined ? taskIdOrOpts.now : Date.now();
+  }
+  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   const agent = requireAgent(board, leadId);
   if (agent.role !== 'team_lead') throw new Error(`only the team_lead can confirm done, ${leadId} is ${agent.role}`);
-  const task = board.tasks.find((t) => t.id === taskId);
+  const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
   if (task.status === 'done' && task.confirmedBy === leadId) return task; // idempotent
   if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to confirm done, got ${task.status}`);
@@ -258,7 +288,7 @@ function confirmDone(board, taskId, leadId, now = Date.now()) {
   task.confirmedAt = new Date(now).toISOString();
   task.selfConfirmed = task.owner === leadId; // transparent when lead did the work
   task.leaseUntil = null;
-  task.history = [...(task.history || []), { at: task.confirmedAt, by: leadId, event: 'done' }];
+  task.history = [...(Array.isArray(task.history) ? task.history : []), { at: task.confirmedAt, by: leadId, event: 'done' }];
   return task;
 }
 
