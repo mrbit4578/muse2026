@@ -56,8 +56,24 @@ function validate(root, env = process.env, inspectBase = baseHasDashboard,
   for (const name of fs.readdirSync(path.join(root, 'tests'))) if (/^team-.*\.test\.cjs$/.test(name)) tests.add('tests/' + name);
   return [...tests];
 }
+function testFileHasActiveTests(filePath) {
+  let raw;
+  try { raw = fs.readFileSync(filePath, 'utf8'); } catch (_) { return false; }
+  const stripped = raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1');
+  if (!stripped.trim()) return false;
+  const matches = stripped.match(/\b(?:test|it)\s*\(/g);
+  if (!matches || matches.length === 0) return false;
+  const skipped = stripped.match(/\b(?:test|it)\.(?:skip|todo)\s*\(/g);
+  if (skipped && skipped.length >= matches.length) return false;
+  return true;
+}
 function preflight(root, env = process.env) {
   const tests = validate(root, env);
+  for (const t of tests) {
+    if (!testFileHasActiveTests(path.join(root, t))) throw new Error('empty or skipped test file');
+  }
   const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
   if (!workflowOk(read('.github/workflows/team-ci.yml')) || !ownersOk(read('.github/CODEOWNERS'))
       || !packageOk(JSON.parse(read('package.json')))) throw new Error('gate policy invalid');

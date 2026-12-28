@@ -204,6 +204,8 @@ function validateBoard(board, now = Date.now()) {
     if (t.status === 'done' && !t.owner) errors.push(`task ${t.id}: done without owner (owner is null)`);
     if (t.status === 'done' && (!Array.isArray(t.history) || t.history.length === 0)) {
       errors.push(`task ${t.id}: done without history`);
+    } else if (t.status === 'done' && !t.history.some((h) => h && typeof h === 'object' && h.event === 'done' && h.by === leadId && Number.isFinite(parseRfc3339(h.at)))) {
+      errors.push(`task ${t.id}: done without lead confirmation in history`);
     }
     if (t.status === 'done' && t.confirmedBy !== leadId) {
       errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);

@@ -12,9 +12,10 @@ const PATTERNS = [
   /AKIA[0-9A-Z]{16}/, /AIza[0-9A-Za-z_-]{30,}/,
   /xox[baprs]-[A-Za-z0-9-]{10,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /Bearer\s+[A-Za-z0-9._-]{20,}/,
-  /(api[_-]?key|secret|password|passwd|token|authorization)\s*[:=]\s*['"][^'"]{8,}['"]/i,
+  /(api[_-]?key|secret|password|passwd|token|authorization|cookie|session[_-]?cookie)\s*[:=]\s*['"][^'"]{8,}['"]/i,
+  /(?:^|[\r\n])\s*(?:Set-Cookie|Cookie)\s*:\s*[^=\r\n;]{1,64}=(?!(?:|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)(?:\s|;|$))[^\r\n;]{6,}/i,
 ];
-const SECRET_KEYS = /^(password|passwd|pwd|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key)$/i;
+const SECRET_KEYS = /^(password|passwd|pwd|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookie|set[_-]?cookie|session|session[_-]?cookie)$/i;
 const PLACEHOLDER = /^(|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)$/i;
 // A secret hidden behind JSON unicode escapes is still a secret: scan the
 // decoded form as well as the raw bytes.

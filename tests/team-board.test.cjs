@@ -113,7 +113,7 @@ test('blocker: claim only from claimable states, idempotent for same owner', () 
       owner: status === 'backlog' ? null : 'muse.h',
       leaseUntil: status === 'backlog' || status === 'done' ? null : new Date(NOW + 3600000).toISOString(),
       ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
-      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [{ event: 'done' }] } : {}),
+      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [{ at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' }] } : {}),
     };
     assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
   }
@@ -356,7 +356,7 @@ test('round7: done needs owner + history, title needs non-whitespace', () => {
   const genuine = () => {
     const b = board();
     Object.assign(b.tasks[0], { status: 'done', owner: 'muse.h', leaseUntil: null,
-      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [{ event: 'done' }] });
+      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [{ at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' }] });
     return b;
   };
   assert.deepEqual(validateBoard(genuine(), NOW), []);
@@ -370,4 +370,21 @@ test('round7: done needs owner + history, title needs non-whitespace', () => {
     const b = board(); b.tasks[0].title = title;
     assert.match(validateBoard(b, NOW).join(), /title must be a non-empty string/);
   }
+});
+
+test('round8: done history must prove lead confirmation (actor=lead, event=done, valid at)', () => {
+  const mkDone = (history) => ({
+    version: 1,
+    agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{
+      id: 'T-1', title: 'Valid title', project: 'p1', status: 'done', owner: 'muse.h',
+      confirmedBy: 'mese.mrbit', leaseUntil: null, scope: ['team/README.md'],
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+      history,
+    }],
+  });
+  assert.ok(validateBoard(mkDone([{ at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'claimed' }])).some((e) => e.includes('history')));
+  assert.ok(validateBoard(mkDone([{ at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'done' }])).some((e) => e.includes('history')));
+  assert.ok(validateBoard(mkDone([{ at: 'not-a-date', by: 'mese.mrbit', event: 'done' }])).some((e) => e.includes('history')));
+  assert.deepEqual(validateBoard(mkDone([{ at: '2026-12-28T00:00:00Z', by: 'mese.mrbit', event: 'done' }])), []);
 });

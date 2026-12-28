@@ -441,3 +441,30 @@ test('round7 invalid schema pattern never leaks the embedded secret', () => {
     confirmedBy: r.teamLead, history: [], handoff: { summary: 's', evidence: 'e', nextStep: 'n' } });
   assert.notEqual(validateLive(done, r), null, 'ownerless/history-free done must fail live validation');
 });
+
+test('round8 schema: unsupported annotations, invalid $anchor/description, and multipleOf fail closed', () => {
+  const valid = readJsonFieldOnly(boardPath, 'board.json');
+  for (const extra of [
+    { $anchor: 123 },
+    { description: 123 },
+    { multipleOf: 0 },
+    { multipleOf: -1 },
+  ]) {
+    const mutated = { ...boardSchema, ...extra };
+    assert.notEqual(schemaVerdict(mutated, valid), 'ok', 'unsupported/invalid schema keyword must fail closed: ' + Object.keys(extra)[0]);
+  }
+  assert.notEqual(schemaVerdict({ type: 'number', multipleOf: 2 }, 3), 'ok');
+  assert.equal(schemaVerdict({ type: 'number', multipleOf: 2 }, 4), 'ok');
+});
+
+test('round8 registry/board: agent IDs with whitespace/tabs/newlines are rejected', () => {
+  const board = readJsonFieldOnly(boardPath, 'board.json');
+  const reg = readJsonFieldOnly(regPath, 'registry.json');
+  for (const badId of ['mese.mrbit ', ' muse.h', 'muse\th', 'muse\nh', '   ']) {
+    const b = structuredClone(board);
+    const r = structuredClone(reg);
+    b.agents.push({ id: badId, role: 'member' });
+    r.agents.push({ id: badId, role: 'member' });
+    assert.notEqual(validateLive(b, r), null, 'whitespace agent id must be rejected: ' + JSON.stringify(badId));
+  }
+});

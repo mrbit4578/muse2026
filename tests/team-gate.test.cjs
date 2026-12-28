@@ -9,7 +9,8 @@ function fixture() {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-team-gate-'));
   for (const p of BASELINE.required) {
     const dest = path.join(dir, p); fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, p === 'team/required-files.json' ? JSON.stringify(BASELINE) : 'fixture');
+    fs.writeFileSync(dest, p === 'team/required-files.json' ? JSON.stringify(BASELINE)
+      : p.endsWith('.test.cjs') ? "test('stub', () => {});\n" : 'fixture');
   }
   return dir;
 }
@@ -97,3 +98,29 @@ test('round7 dashboard in HEAD history makes all four files mandatory locally', 
     'deleting every dashboard artifact must fail when history has them');
   assert.ok(validate(dir, {}, () => false, () => false).length >= BASELINE.tests.length);
 }));
+
+test('round8 gate: preflight fails if any mandatory test file is empty, comment-only, or skipped/todo', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { BASELINE, preflight } = require('../team/team-gate.cjs');
+  const root = path.join(__dirname, '..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-gate-empty-'));
+  try {
+    for (const rel of BASELINE.required) {
+      const dst = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(path.join(root, rel), dst);
+    }
+    assert.ok(preflight(tmp, {}).length >= 4);
+    for (const t of BASELINE.tests) {
+      const p = path.join(tmp, t);
+      const orig = fs.readFileSync(p, 'utf8');
+      for (const bad of ['', '   \n// only comment\n/* block */\n', "const test = require('node:test'); test.skip('x', () => {});", "const test = require('node:test'); test.todo('x');"]) {
+        fs.writeFileSync(p, bad);
+        assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
+      }
+      fs.writeFileSync(p, orig);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
