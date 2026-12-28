@@ -8,6 +8,7 @@ on:
       - 'public/team.html'
       - 'package.json'
       - '.github/workflows/team-ci.yml'
+      - '.github/CODEOWNERS'
   push:
     branches:
       - main
@@ -17,6 +18,7 @@ on:
       - 'public/team.html'
       - 'package.json'
       - '.github/workflows/team-ci.yml'
+      - '.github/CODEOWNERS'
 
 permissions:
   contents: read
@@ -33,4 +35,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Deletion gate
+        run: |
+          for f in team/board.json team/registry.json tests/team-live-validate.test.cjs tests/team-secret-scan.test.cjs; do
+            test -f "$f" || { echo "Missing required file: $f" >&2; exit 1; }
+          done
       - run: node --test tests/team-*.test.cjs
