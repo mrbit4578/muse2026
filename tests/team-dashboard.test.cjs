@@ -179,7 +179,7 @@ async function bootDashboard(fetchImpl) {
 const okJson = (board) => async () => ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(board)) });
 const http503 = async () => ({ ok: false, status: 503, json: async () => ({}) });
 
-test('round4 behavior: live success labels Live; manual paste then Reset 503 restores snapshot as STALE, never manual-as-live', async () => {
+test('round4/5 behavior: live success labels Live; manual paste then Reset 503 restores fresh snapshot (not STALE), never manual-as-live', async () => {
   let impl = okJson(boardFixture([taskFixture()]));
   const d = await bootDashboard((...a) => impl(...a));
   assert.match(d.badge(), /^Live Data/);
@@ -193,8 +193,12 @@ test('round4 behavior: live success labels Live; manual paste then Reset 503 res
   impl = http503;
   d.els['reset-board-btn'].fire('click');
   await d.flush();
-  assert.match(d.badge(), /Live Data STALE/);
+  assert.doesNotMatch(d.badge(), /STALE/); // fresh snapshot: fetch error != data-age stale
+  assert.match(d.badge(), /refresh failed/);
   assert.match(d.tasksText(), /Live task/);
+  assert.doesNotMatch(d.tasksText(), /MANUAL task/);
+  assert.doesNotMatch(d.els['board-json-input'].value, /MANUAL/);
+  d.els['load-board-btn'].fire('click'); // one click must not resurrect MANUAL
   assert.doesNotMatch(d.tasksText(), /MANUAL task/);
 });
 
@@ -281,7 +285,7 @@ test('round4 behavior: lease alerts mirror board.cjs (review waits lead, blocked
   assert.doesNotMatch(d.els['tasks-list'].text(), /lease: expired/);
 });
 
-test('round4 behavior: real scope overlap between different owners still alerts; same owner does not', async () => {
+test('round4/5 behavior: real scope overlap between different owners alerts danger; same owner warns', async () => {
   const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const clash = boardFixture([
     taskFixture({ id: 'T-1', status: 'in_progress', owner: 'muse.h', leaseUntil: future, scope: ['team/lib'] }),
@@ -294,10 +298,122 @@ test('round4 behavior: real scope overlap between different owners still alerts;
     taskFixture({ id: 'T-2', status: 'claimed', owner: 'muse.h', leaseUntil: future, scope: ['team/lib/board.cjs'] }),
   ]);
   const d2 = await bootDashboard(okJson(sameOwner));
-  assert.doesNotMatch(d2.alerts(), /Scope overlap/);
+  assert.match(d2.alerts(), /Same-owner scope overlap/);
 });
 
 test('round4: example board includes muse.sro', () => {
   const content = fs.readFileSync(htmlPath, 'utf8');
   assert.match(content, /muse\.sro/);
+});
+
+// --- River round5 behavior tests.
+test('round5 intake: done w/o lead, history string, duplicate canonical scope, bad types rejected; snapshot kept', async () => {
+  const d = await bootDashboard(okJson(boardFixture([taskFixture()])));
+  assert.match(d.badge(), /^Live Data/);
+  const future = new Date(Date.now() + 3600e3).toISOString();
+  const badBoards = [
+    boardFixture([taskFixture({ status: 'done', owner: 'muse.h', handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]),
+    boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'muse.h', handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]),
+    boardFixture([taskFixture({ history: 'oops' })]),
+    boardFixture([taskFixture({ scope: ['TEAM/lib', 'team/lib'] })]),
+    boardFixture([taskFixture({ acceptance: [9] })]),
+    boardFixture([taskFixture({ status: 'review', owner: 'muse.h', leaseUntil: future, handoff: { summary: 42, evidence: 'e', nextStep: 'n' } })]),
+    boardFixture([taskFixture({ status: 'in_progress', owner: 'muse.h', leaseUntil: '2026-12-28T20:00:00' })]),
+    boardFixture([taskFixture({ status: 'in_progress', owner: 'muse.h', leaseUntil: '2026-12-28' })]),
+    boardFixture([taskFixture({ claimedAt: [] })]),
+    boardFixture([taskFixture({ selfConfirmed: 'false' })]),
+  ];
+  for (const bad of badBoards) {
+    d.els['board-json-input'].value = JSON.stringify(bad);
+    d.els['load-board-btn'].fire('click');
+    assert.match(d.els['loader-error'].textContent, /Invalid board rejected/);
+    assert.match(d.badge(), /^Live Data/);
+    assert.match(d.tasksText(), /Live task/);
+  }
+  // valid done by lead commits
+  const goodDone = boardFixture([taskFixture({ status: 'done', owner: 'muse.h', confirmedBy: 'mese.mrbit', confirmedAt: future, selfConfirmed: false, handoff: { summary: 's', evidence: 'e', nextStep: 'n' } })]);
+  d.els['board-json-input'].value = JSON.stringify(goodDone);
+  d.els['load-board-btn'].fire('click');
+  assert.match(d.badge(), /Custom Data/);
+});
+
+test('round5 RFC3339 verdict identical under TZ=UTC and Asia/Ho_Chi_Minh', () => {
+  const { execFileSync } = require('node:child_process');
+  const code = `
+    const fs=require('fs');const html=fs.readFileSync(process.argv[1],'utf8');
+    const m=html.match(/const RFC3339_RE[\\s\\S]*?\\n      }\\n/);eval(m[0]);
+    const vals=['2026-12-28T20:00:00','2026-12-28','2026-12-28T20:00:00Z','2026-12-28T20:00:00+07:00','2026-02-30T00:00:00Z'];
+    console.log(vals.map(v=>Number.isFinite(parseRfc3339(v))).join(','));`;
+  for (const tz of ['UTC', 'Asia/Ho_Chi_Minh']) {
+    const out = execFileSync(process.execPath, ['-e', code, htmlPath], { env: { ...process.env, TZ: tz }, encoding: 'utf8' }).trim();
+    assert.equal(out, 'false,false,true,true,false', tz);
+  }
+});
+
+test('round5 STALE by age only: fetch error at 1s not STALE, tick after 90s STALE; suspension return shows real age', async () => {
+  let impl = okJson(boardFixture([taskFixture()]));
+  const d = await bootDashboard((...a) => impl(...a));
+  d.advanceNow(1000);
+  impl = http503;
+  d.intervals.find((i) => i.ms === 60000).fn();
+  await d.flush();
+  assert.doesNotMatch(d.badge(), /STALE/);
+  assert.match(d.badge(), /refresh failed/);
+  d.advanceNow(100000);
+  d.intervals.find((i) => i.ms === 30000).fn();
+  assert.match(d.badge(), /STALE/);
+  // timer suspension: hidden 10min, visibility return with fetch pending
+  const d2 = await bootDashboard(okJson(boardFixture([taskFixture()])));
+  d2.advanceNow(10 * 60 * 1000);
+  for (const fn of d2.docListeners.visibilitychange || []) fn();
+  assert.match(d2.badge(), /STALE/);
+  assert.match(d2.els['last-updated'].textContent, /age 6\d\ds/);
+});
+
+test('round5 Reset transient + textarea sync: manual gone immediately, 503 keeps snapshot, Load cannot resurrect MANUAL', async () => {
+  let impl = okJson(boardFixture([taskFixture()]));
+  const d = await bootDashboard((...a) => impl(...a));
+  d.els['board-json-input'].value = JSON.stringify(boardFixture([taskFixture({ id: 'T-200', title: 'MANUAL task' })]));
+  d.els['load-board-btn'].fire('click');
+  assert.match(d.tasksText(), /MANUAL task/);
+  impl = () => new Promise(() => {}); // pending fetch: transient state
+  d.els['reset-board-btn'].fire('click');
+  assert.doesNotMatch(d.tasksText(), /MANUAL task/);
+  assert.match(d.tasksText(), /Live task/);
+  assert.doesNotMatch(d.els['board-json-input'].value, /MANUAL/);
+  assert.match(d.badge(), /^Live Data/);
+});
+
+test('round5 canonical parity with board.cjs: straße!=strasse, case collides, same-owner overlap warns', async () => {
+  const core = require('../team/lib/board.cjs');
+  const future = new Date(Date.now() + 3600e3).toISOString();
+  const pairs = [
+    [['docs/straße.md'], ['docs/strasse.md'], false],
+    [['TEAM/lib'], ['team/lib/board.cjs'], true],
+    [['team//lib/'], ['team/lib'], true],
+    [['team/./lib'], ['team/lib'], true],
+  ];
+  for (const [a, b, expected] of pairs) assert.equal(core.scopeOverlap(a, b), expected, a + ' vs ' + b);
+  const board = boardFixture([
+    taskFixture({ id: 'T-1', status: 'in_progress', owner: 'muse.h', leaseUntil: future, scope: ['docs/straße.md'] }),
+    taskFixture({ id: 'T-2', status: 'in_progress', owner: 'muse.sro', leaseUntil: future, scope: ['docs/strasse.md'] }),
+    taskFixture({ id: 'T-3', status: 'claimed', owner: 'muse.h', leaseUntil: future, scope: ['docs/straße.md'] }),
+  ]);
+  const d = await bootDashboard(okJson(board));
+  assert.doesNotMatch(d.alerts(), /Scope overlap between active tasks T-1 and T-2/);
+  assert.match(d.alerts(), /Same-owner scope overlap between tasks T-1 and T-3/);
+});
+
+test('round5 lease badge/alert: blocked leaseUntil null scope reserved, in_progress expiring warn', async () => {
+  const soon = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const board = boardFixture([
+    taskFixture({ id: 'T-1', status: 'blocked', owner: 'muse.h', leaseUntil: null, scope: ['team/a.md'] }),
+    taskFixture({ id: 'T-2', status: 'in_progress', owner: 'muse.sro', leaseUntil: soon, scope: ['team/b.md'] }),
+  ]);
+  const d = await bootDashboard(okJson(board));
+  assert.match(d.alerts(), /Blocked task T-1 has no leaseUntil — scope stays reserved/);
+  assert.match(d.tasksText(), /lease: none — scope reserved/);
+  const classes = [];
+  (function walk(el) { classes.push(el.className); el.children.forEach(walk); }(d.els['tasks-list']));
+  assert.ok(classes.filter((c) => c.includes('badge-warn')).length >= 2, 'blocked-none + expiring badges warn');
 });

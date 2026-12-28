@@ -25,8 +25,10 @@ const AGENT_ID = /^[a-z0-9._-]+$/;
  */
 function canonicalScopeEntry(entry) {
   if (typeof entry !== 'string') return null;
-  // NFKC folds fullwidth/compatibility forms so they cannot bypass overlap.
-  let s = entry.normalize('NFKC').trim().replace(/\\/g, '/');
+  // NFC only: compatibility forms (fullwidth, ligatures) and ß are distinct
+  // path bytes on disk; folding them (NFKC, ß->ss) invents overlaps between
+  // different files (straße.md vs strasse.md) and blocks valid claims.
+  let s = entry.normalize('NFC').trim().replace(/\\/g, '/');
   if (!s || /[\0-\x1f\x7f]/.test(s) || /[*?[\]{}:]/.test(s)) return null;
   if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
   s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
@@ -45,8 +47,8 @@ function canonicalScopeEntry(entry) {
 /** Comparison key: canonical + case-insensitive (safe across filesystems). */
 function scopeKey(entry) {
   const c = canonicalScopeEntry(entry);
-  // Case-insensitive on every filesystem; ß folds to ss like casefolding.
-  return c === null ? null : c.toLowerCase().replace(/ß/g, 'ss');
+  // Case-insensitive on every filesystem; no ß->ss fold (see above).
+  return c === null ? null : c.toLowerCase();
 }
 
 function scopeKeys(scope) {
