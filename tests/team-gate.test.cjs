@@ -9,8 +9,8 @@ function fixture() {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-team-gate-'));
   for (const p of BASELINE.required) {
     const dest = path.join(dir, p); fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, p === 'team/required-files.json' ? JSON.stringify(BASELINE)
-      : p.endsWith('.test.cjs') ? "test('stub', () => {});\n" : 'fixture');
+    if (p === 'team/required-files.json') fs.writeFileSync(dest, JSON.stringify(BASELINE));
+    else fs.copyFileSync(path.join(root, p), dest);
   }
   return dir;
 }
@@ -60,7 +60,7 @@ test('shared preflight rejects skipped workflow, missing deletion step and eithe
   const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
   const write = (p, value) => fs.writeFileSync(path.join(dir, p), value);
   const workflowPath = '.github/workflows/team-ci.yml';
-  const workflow = read(workflowPath);
+  const workflow = read(workflowPath).replace(/\r\n|\r/g, '\n');
   const pkg = read('package.json');
   write(workflowPath, workflow);
   write('.github/CODEOWNERS', read('.github/CODEOWNERS'));
@@ -124,3 +124,21 @@ test('round8 gate: preflight fails if any mandatory test file is empty, comment-
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('round8 gate: de-wired required tests and one skip fail preflight', () => run((dir) => {
+  assert.ok(preflight(dir, {}).length >= BASELINE.tests.length);
+  for (const t of BASELINE.tests) {
+    const file = path.join(dir, t);
+    const original = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, "const test = require('node:test'); test('trivial', () => {});\n");
+    assert.throws(() => preflight(dir, {}), /empty or skipped test file/, 'de-wired test must fail');
+    fs.writeFileSync(file, original + "\ntest.skip('one skipped required case', () => {});\n");
+    assert.throws(() => preflight(dir, {}), /empty or skipped test file/, 'one skip must fail');
+    fs.writeFileSync(file, original);
+  }
+  const boardFile = path.join(dir, 'team/board.json');
+  const board = JSON.parse(fs.readFileSync(boardFile, 'utf8'));
+  board.tasks[0].project = 'unknown-project';
+  fs.writeFileSync(boardFile, JSON.stringify(board));
+  assert.throws(() => preflight(dir, {}), /live registry invalid/, 'gate independently validates registry/project');
+}));

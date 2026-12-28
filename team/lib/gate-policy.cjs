@@ -7,7 +7,7 @@
 const EXPECTED_WORKFLOW = "name: team-ci\n\non:\n  pull_request:\n  push:\n    branches: [main]\n\npermissions:\n  contents: read\n\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\njobs:\n  # Independent: a skip condition on either job leaves the other enforcing\n  # the exact allowlist. Neither job depends on the other's result.\n  policy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - name: Workflow and deletion policy\n        run: node team/team-gate.cjs --preflight\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - name: Deletion gate\n        run: node team/team-gate.cjs --preflight\n      - run: node team/team-gate.cjs\n";
 function workflowOk(text) {
   if (typeof text !== 'string') return false;
-  const norm = text.replace(/\r\n/g, '\n').replace(/\n+$/, '\n');
+  const norm = text.replace(/\r\n|\r/g, '\n').replace(/\n+$/, '\n');
   return norm === EXPECTED_WORKFLOW;
 }
 const REQUIRED_OWNERS = ['/team/', '/tests/team-*.test.cjs', '/public/team.html', '/.github/workflows/', '/.github/CODEOWNERS', '/package.json', '/package-lock.json'];

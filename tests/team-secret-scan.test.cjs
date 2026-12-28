@@ -12,10 +12,10 @@ const PATTERNS = [
   /AKIA[0-9A-Z]{16}/, /AIza[0-9A-Za-z_-]{30,}/,
   /xox[baprs]-[A-Za-z0-9-]{10,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /Bearer\s+[A-Za-z0-9._-]{20,}/,
-  /(api[_-]?key|secret|password|passwd|token|authorization|cookie|session[_-]?cookie)\s*[:=]\s*['"][^'"]{8,}['"]/i,
+  /(api[_-]?key|secret|password|passwd|token|authorization|cookies?|session[_-]?cookie)\s*[:=]\s*['"][^'"]{8,}['"]/i,
   /(?:^|[\r\n])\s*(?:Set-Cookie|Cookie)\s*:\s*[^=\r\n;]{1,64}=(?!(?:|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)(?:\s|;|$))[^\r\n;]{6,}/i,
 ];
-const SECRET_KEYS = /^(password|passwd|pwd|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookie|set[_-]?cookie|session|session[_-]?cookie)$/i;
+const SECRET_KEYS = /^(password|passwd|pwd|passphrase|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookies?|set[_-]?cookie|session|session[_-]?cookie|sessionid|session_id|csrf[_-]?token|xsrf[_-]?token|credential)$/i;
 const PLACEHOLDER = /^(|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)$/i;
 // A secret hidden behind JSON unicode escapes is still a secret: scan the
 // decoded form as well as the raw bytes.
@@ -156,7 +156,7 @@ test('no secret-like values in team scope', () => {
 });
 
 test('workflow and package commands are exact structural allowlists', () => {
-  const text = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8');
+  const text = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8').replace(/\r\n|\r/g, '\n');
   assert.ok(workflowOk(text), 'workflow structural gate failed (content withheld)');
   assert.ok(workflowOk(text.replace(/\n/g, '\r\n')), 'workflowOk must normalize CRLF');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -164,7 +164,7 @@ test('workflow and package commands are exact structural allowlists', () => {
 });
 
 test('workflow weakening mutations fail including conditional jobs and permission overrides', () => {
-  const text = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8');
+  const text = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8').replace(/\r\n|\r/g, '\n');
   const runCmd = text.includes('node team/team-gate.cjs')
     ? 'node team/team-gate.cjs' : 'node --test tests/team-*.test.cjs';
   const mutations = [
@@ -226,8 +226,18 @@ test('round7 scanner: unicode escapes, duplicate keys, self-scan', () => {
 });
 
 test('round8 CRLF: CRLF workflow passes and CRLF+weakened workflow fails', () => {
-  const wf = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8');
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/team-ci.yml'), 'utf8').replace(/\r\n|\r/g, '\n');
   const crlf = wf.replace(/\r?\n/g, '\r\n');
   assert.ok(workflowOk(crlf), 'CRLF workflow must pass');
   assert.ok(!workflowOk(crlf.replace('contents: read', 'contents: write')), 'CRLF + weakened workflow must fail');
+});
+
+test('round8 scanner: cookie variants nested/array/deep are detected', () => {
+  const v = 'arb' + 'itrary-value';
+  for (const node of [
+    { cookie: v }, { cookies: v }, { cookies: [v] }, { cookies: { a: v } },
+    { sessionCookie: v }, { nested: [{ deep: { cookies: [[v]] } }] },
+    { 'set-cookie': v }, { sessionid: v }, { csrf_token: v },
+  ]) assert.ok(secretJson(node), 'cookie variant must be detected');
+  assert.ok(scanText('cookies: "' + v + '"'), 'cookie assignment must be detected');
 });

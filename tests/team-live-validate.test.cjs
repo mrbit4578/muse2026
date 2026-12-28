@@ -60,7 +60,8 @@ function checkSchema(schema, root, stack = new Set()) {
         || types.some((t) => !SCHEMA_TYPES.has(t))) return false;
     }
     if (schema.enum !== undefined && (!Array.isArray(schema.enum) || !schema.enum.length)) return false;
-    for (const key of ['title', 'description', 'format', '$id', '$anchor', '$schema']) {
+    for (const key of ['$anchor', 'default', 'examples', 'deprecated', 'readOnly', 'writeOnly']) if (schema[key] !== undefined) return false; // unsupported: fail closed, never claim full Draft 2020-12
+    for (const key of ['title', 'description', 'format', '$id', '$schema']) {
       if (schema[key] !== undefined && typeof schema[key] !== 'string') return false;
     }
     if (schema.pattern !== undefined) {
@@ -147,8 +148,7 @@ function evalSchema(schema, value, root, stack = []) {
       if (schema.maximum !== undefined && value > schema.maximum) return false;
       if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) return false;
       if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) return false;
-      if (schema.multipleOf !== undefined
-        && Math.abs(value / schema.multipleOf - Math.round(value / schema.multipleOf)) > 1e-9) return false;
+      if (schema.multipleOf !== undefined && !isMultipleOfDecimal(value, schema.multipleOf)) return false;
     }
     if (Array.isArray(value)) {
       if (schema.minItems !== undefined && value.length < schema.minItems) return false;
@@ -208,6 +208,25 @@ function evalSchema(schema, value, root, stack = []) {
     return true;
   } finally { stack.pop(); }
 }
+function decimalParts(num) {
+  const text = String(num).toLowerCase();
+  const [mantissa, expText] = text.split('e');
+  let exp = expText ? parseInt(expText, 10) : 0;
+  const neg = mantissa.startsWith('-');
+  const unsigned = neg ? mantissa.slice(1) : mantissa;
+  const dot = unsigned.indexOf('.');
+  let digits = dot === -1 ? unsigned : unsigned.slice(0, dot) + unsigned.slice(dot + 1);
+  if (dot !== -1) exp -= unsigned.length - dot - 1;
+  digits = digits.replace(/^0+/, '') || '0';
+  return { coeff: BigInt(digits) * (neg && digits !== '0' ? -1n : 1n), exp };
+}
+function isMultipleOfDecimal(value, divisor) {
+  const a = decimalParts(value); const b = decimalParts(divisor);
+  if (a.coeff === 0n) return true;
+  const shift = a.exp - b.exp;
+  if (shift >= 0) return (a.coeff * (10n ** BigInt(shift))) % b.coeff === 0n;
+  return a.coeff % (b.coeff * (10n ** BigInt(-shift))) === 0n;
+}
 function schemaVerdict(schema, value) {
   try {
     if (!checkSchema(schema, schema)) return 'schema';
@@ -262,9 +281,10 @@ function validateLive(board, reg) {
   if (dupIds(reg.projects)) return 'registry.projects[].id';
   const projectIds = new Set(reg.projects.map((p) => p.id));
   for (const p of reg.projects) {
+    if (!p || typeof p.id !== 'string' || !AGENT_ID.test(p.id)) return 'registry.projects[].id';
     if (typeof p.name !== 'string' || !p.name.trim()) return 'registry.projects[].name';
     if (p.owner !== undefined && !reg.agents.some((a) => a.id === p.owner)) return 'registry.projects[].owner';
-    if (p.repo !== undefined && typeof p.repo !== 'string') return 'registry.projects[].repo';
+    if (p.repo !== undefined && (typeof p.repo !== 'string' || (p.repo && p.repo.trim() !== p.repo))) return 'registry.projects[].repo';
   }
   const rules = reg.rules || {};
   if (rules.secretsInRepo !== false) return 'registry.rules.secretsInRepo';
@@ -455,6 +475,8 @@ test('round8 schema: unsupported annotations, invalid $anchor/description, and m
   }
   assert.notEqual(schemaVerdict({ type: 'number', multipleOf: 2 }, 3), 'ok');
   assert.equal(schemaVerdict({ type: 'number', multipleOf: 2 }, 4), 'ok');
+  assert.equal(schemaVerdict({ type: 'number', multipleOf: 0.1 }, 0.3), 'ok');
+  assert.equal(schemaVerdict({ type: 'number', multipleOf: 1 }, 1.0000000001), 'data');
 });
 
 test('round8 registry/board: agent IDs with whitespace/tabs/newlines are rejected', () => {
@@ -466,5 +488,17 @@ test('round8 registry/board: agent IDs with whitespace/tabs/newlines are rejecte
     b.agents.push({ id: badId, role: 'member' });
     r.agents.push({ id: badId, role: 'member' });
     assert.notEqual(validateLive(b, r), null, 'whitespace agent id must be rejected: ' + JSON.stringify(badId));
+  }
+});
+
+test('round8 registry/schema: whitespace project id and unsupported schema features fail closed', () => {
+  const [board, reg] = fixture();
+  for (const id of [' ', ' fixture-project', 'fixture project', 'fixture\tproject']) {
+    const r = structuredClone(reg); r.projects[0].id = id;
+    const b = structuredClone(board); b.tasks[0].project = id;
+    assert.notEqual(validateLive(b, r), null, 'whitespace project id must fail');
+  }
+  for (const extra of [{ $anchor: 'valid-anchor' }, { default: 1 }, { examples: [1] }, { readOnly: true }]) {
+    assert.equal(schemaVerdict({ type: 'number', ...extra }, 1), 'schema');
   }
 });

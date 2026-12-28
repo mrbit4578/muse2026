@@ -83,10 +83,11 @@ Draft 2020-12 + quy tắc core, registry, và quét secret (không in giá trị
 nhưng nếu có phải là object, không phải `null`. `review`/`done` cần đủ
 ba trường handoff. Timestamp dùng RFC3339 với `Z` hoặc offset rõ ràng.
 
-Workflow đích chạy trên mọi PR và push tới `main` với hai job `policy` và
-`test` độc lập; bản workflow cũ (path-filtered, một job `test`) vẫn nằm
-trong allowlist exact của gate cho tới khi token có scope `workflow` đẩy
-được bản mới. Gate không cần dependency ngoài. `.github/CODEOWNERS`
+Workflow chạy trên mọi PR và push tới `main` với hai job `policy` và
+`test` độc lập; chỉ bản workflow hai job này nằm trong allowlist exact của
+gate, bản một job cũ đã bị loại. Gate không cần dependency ngoài. Schema
+interpreter là subset fail-closed của Draft 2020-12, không tuyên bố hỗ trợ
+toàn bộ chuẩn: keyword/annotation chưa hỗ trợ sẽ bị từ chối. `.github/CODEOWNERS`
 gán owner review cho gate; thay đổi vô hiệu hóa toàn bộ workflow vẫn cần
 owner review hoặc check tin cậy bên ngoài. Khi bật branch protection,
 yêu cầu review từ Code Owners và cả hai check `policy` + `test`.
