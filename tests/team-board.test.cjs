@@ -250,7 +250,10 @@ test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () =>
       { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
     ],
   };
-  assert.throws(() => claimTask(c, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*awaiting lead/);
+  assert.throws(
+    () => claimTask(c, 'T1', 'muse.sro', NOW, 60),
+    (err) => err && err.code === 'ILLEGAL_CLAIM_REVIEW' && /cannot be claimed.*awaiting lead/.test(err.message),
+  );
   assert.equal(c.tasks[0].owner, 'muse.h');
   confirmDone(c, 'T1', 'mese.mrbit', NOW + 86400000);
   assert.equal(c.tasks[0].status, 'done');
@@ -266,7 +269,10 @@ test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () =>
       { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'blocked' },
     ],
   };
-  assert.throws(() => claimTask(d, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*blocked/);
+  assert.throws(
+    () => claimTask(d, 'T1', 'muse.sro', NOW, 60),
+    (err) => err && err.code === 'ILLEGAL_CLAIM_STATUS' && /cannot be claimed.*blocked/.test(err.message),
+  );
   assert.equal(d.tasks[0].owner, 'muse.h');
   transition(d, 'T1', 'muse.h', 'ready', null, NOW);
   assert.equal(d.tasks[0].owner, null);

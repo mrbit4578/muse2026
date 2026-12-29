@@ -81,6 +81,7 @@
     {
       "category": "transition_table",
       "description": "Allow reclaim of expired blocked task by another agent (hijack)",
+      "expectedErrorCode": "ILLEGAL_CLAIM_STATUS",
       "files": [
         "team/contract/spec.cjs"
       ],

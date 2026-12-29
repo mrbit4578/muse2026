@@ -93,6 +93,7 @@ const MUTATIONS = Object.freeze([
     category: 'transition_table',
     invariantId: 'I3',
     description: 'Allow reclaim of expired blocked task by another agent (hijack)',
+    expectedErrorCode: 'ILLEGAL_CLAIM_STATUS',
     edits: [
       {
         file: 'team/contract/spec.cjs',
@@ -492,8 +493,8 @@ const MUTATIONS = Object.freeze([
     edits: [
       {
         file: 'team/contract/index.cjs',
-        target: "    const initialStatus = startsFromBacklog ? 'backlog' : 'ready';\n    const replayRes = runFromInitialState(initialStatus, null, null);",
-        replacement: "    const initialStatus = startsFromBacklog ? 'backlog' : 'ready';\n    const replayRes = { ok: true, finalTask: task };",
+        target: "    const initialStatus = startsFromBacklog ? 'backlog' : 'ready';\n    const replayRes = isRootHistory\n      ? runFromInitialState(initialStatus, null, null)",
+        replacement: "    const initialStatus = startsFromBacklog ? 'backlog' : 'ready';\n    const replayRes = isRootHistory\n      ? { ok: true, finalTask: task }",
       },
     ],
     testFiles: ['tests/team-board.test.cjs'],

@@ -754,7 +754,7 @@ function validatePrepared(prepared, options) {
     const boardErrors = validateBoard(reloaded, validateNowMs, {
       requireVersion: Boolean(opts.requireVersion),
       requireCanonicalScope,
-      requireRootHistory: opts.requireRootHistory !== false,
+      requireRootHistory: Boolean(opts.requireRootHistory),
       allowActiveScopeConflicts: true,
     });
     if (boardErrors.length > 0) {
@@ -804,32 +804,72 @@ function commitPrepared(board, prepared) {
     prepared.committed = true;
     return prepared.op === 'heartbeat' ? 0 : board.tasks[prepared.taskIndex];
   }
+  const prevRevision = board.revision;
+  const hasOwnRevision = Object.prototype.hasOwnProperty.call(board, 'revision');
   if (prepared.op === 'heartbeat') {
-    for (let i = 0; i < board.tasks.length; i += 1) {
-      const dst = board.tasks[i];
-      const src = prepared.candidateBoard.tasks[i];
-      if (dst && src && dst.leaseUntil !== src.leaseUntil) {
-        dst.leaseUntil = src.leaseUntil;
+    const prevLeases = [];
+    try {
+      for (let i = 0; i < board.tasks.length; i += 1) {
+        const dst = board.tasks[i];
+        const src = prepared.candidateBoard.tasks[i];
+        if (dst && src && dst.leaseUntil !== src.leaseUntil) {
+          prevLeases.push([dst, Object.prototype.hasOwnProperty.call(dst, 'leaseUntil'), dst.leaseUntil]);
+          dst.leaseUntil = src.leaseUntil;
+        }
       }
+      board.revision = prepared.nextRevision;
+      prepared.committed = true;
+      return prepared.renewed;
+    } catch (err) {
+      for (let i = prevLeases.length - 1; i >= 0; i -= 1) {
+        const [dst, hadOwn, prevVal] = prevLeases[i];
+        try {
+          if (hadOwn) dst.leaseUntil = prevVal;
+          else delete dst.leaseUntil;
+        } catch (_) { /* best-effort rollback */ }
+      }
+      try {
+        if (hasOwnRevision) board.revision = prevRevision;
+        else delete board.revision;
+      } catch (_) { /* best-effort rollback */ }
+      throw err;
     }
-    board.revision = prepared.nextRevision;
-    prepared.committed = true;
-    return prepared.renewed;
   }
 
   const target = board.tasks[prepared.taskIndex];
   const next = prepared.nextTask;
-  for (const key of Object.getOwnPropertyNames(target)) {
-    if (!Object.prototype.hasOwnProperty.call(next, key)) {
-      delete target[key];
+  const prevTargetSnapshot = cloneJsonValue(target);
+  const prevTargetKeys = Object.getOwnPropertyNames(target);
+  try {
+    for (const key of prevTargetKeys) {
+      if (!Object.prototype.hasOwnProperty.call(next, key)) {
+        delete target[key];
+      }
     }
+    for (const key of Object.getOwnPropertyNames(next)) {
+      defineOwnField(target, key, cloneJsonValue(next[key]));
+    }
+    board.revision = prepared.nextRevision;
+    prepared.committed = true;
+    return target;
+  } catch (err) {
+    // Best-effort restore of target object and board.revision so caller never sees half-committed state
+    try {
+      for (const key of Object.getOwnPropertyNames(target)) {
+        if (!Object.prototype.hasOwnProperty.call(prevTargetSnapshot, key)) {
+          delete target[key];
+        }
+      }
+      for (const key of Object.getOwnPropertyNames(prevTargetSnapshot)) {
+        defineOwnField(target, key, cloneJsonValue(prevTargetSnapshot[key]));
+      }
+    } catch (_) { /* best-effort rollback */ }
+    try {
+      if (hasOwnRevision) board.revision = prevRevision;
+      else delete board.revision;
+    } catch (_) { /* best-effort rollback */ }
+    throw err;
   }
-  for (const key of Object.getOwnPropertyNames(next)) {
-    defineOwnField(target, key, cloneJsonValue(next[key]));
-  }
-  board.revision = prepared.nextRevision;
-  prepared.committed = true;
-  return target;
 }
 
 /**
@@ -890,8 +930,15 @@ function replayTaskHistory(agents, task, leadId, options) {
   const startsFromReady = first.event === 'claim' || first.event === 'claimed';
   const isRootHistory = startsFromBacklog || startsFromReady;
 
+  const lastReadyIdx = history.map((h) => h && h.event).lastIndexOf('ready');
+  const postReadyTail = lastReadyIdx >= 0 ? history.slice(lastReadyIdx + 1) : [];
+  const hasPostReadyRootClaim =
+    task.status === 'done' &&
+    postReadyTail.length >= 4 &&
+    (postReadyTail[0].event === 'claim' || postReadyTail[0].event === 'claimed');
+
   if (task.status === 'done' || opts.requireRootHistory) {
-    if (!isRootHistory) {
+    if (!isRootHistory && !hasPostReadyRootClaim) {
       if (task.status === 'done') {
         const errs = [];
         const final = history[history.length - 1];
@@ -1024,11 +1071,12 @@ function replayTaskHistory(agents, task, leadId, options) {
   if (isRootHistory || task.status === 'done') {
     const errors = [];
     if (task.status === 'done') {
+      const claimStart = isRootHistory ? 0 : lastReadyIdx + 1;
       const final = history[history.length - 1];
       const doneCount = history.filter((h) => h && h.event === 'done').length;
       const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
       const review = reviewIndex >= 0 ? history[reviewIndex] : null;
-      const claimed = history.slice(0, Math.max(reviewIndex, 0)).some(
+      const claimed = history.slice(claimStart, Math.max(reviewIndex, claimStart)).some(
         (h) => h && (h.event === 'claim' || h.event === 'reclaim' || h.event === 'claimed') && h.by === task.owner,
       );
       if (!final || final.event !== 'done' || final.by !== leadId || !Number.isFinite(parseRfc3339(final.at))) {
@@ -1046,7 +1094,26 @@ function replayTaskHistory(agents, task, leadId, options) {
     }
 
     const initialStatus = startsFromBacklog ? 'backlog' : 'ready';
-    const replayRes = runFromInitialState(initialStatus, null, null);
+    const replayRes = isRootHistory
+      ? runFromInitialState(initialStatus, null, null)
+      : (() => {
+          const firstAtMs = parseRfc3339(first.at);
+          const activeLease = Number.isFinite(firstAtMs) ? new Date(firstAtMs + 120 * 60000).toISOString() : null;
+          const candidateStarts = [
+            ['backlog', null, null],
+            ['ready', null, null],
+            ['claimed', first.by, activeLease],
+            ['in_progress', first.by, activeLease],
+            ['blocked', first.by, activeLease],
+            ['review', first.by, activeLease],
+          ];
+          for (const [st, ow, ls] of candidateStarts) {
+            if ((st === 'claimed' || st === 'in_progress' || st === 'blocked' || st === 'review') && !ow) continue;
+            const res = runFromInitialState(st, ow, ls);
+            if (res.ok || res.code === 'OUT_OF_ORDER') return res;
+          }
+          return { ok: false, code: 'NO_LEGAL_PATH', message: 'history does not match any legal transition path' };
+        })();
     if (!replayRes.ok) {
       if (errors.length === 0) {
         errors.push(`task ${safeDiagnosticId(task.id)}: history replay failed (${replayRes.message})`);

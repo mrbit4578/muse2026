@@ -350,3 +350,94 @@ test('CRLF and Timezone robustness: CRLF dashboard HTML boots in vm, CRLF pasted
   assert.equal(results[0], results[1]);
   assert.equal(results[1], results[2]);
 });
+
+test('ROUND10-P1C #5a: dashboard explicitly rejects UTF-8 BOM in pasted text and fetched raw bytes', async () => {
+  const validBoardJson = JSON.stringify(boardFixture([taskFixture({ id: 'T-BOM', title: 'Should never load' })]));
+  const validRegJson = JSON.stringify(registryFixture());
+
+  // 1) Pasted BOM at index 0 and after ASCII whitespace must be rejected BEFORE trim()
+  const d = await bootDashboard(okJson(boardFixture([taskFixture()])));
+  assert.match(d.badge(), /^Live Data \(/);
+  const kpiBefore = d.kpi();
+  for (const bomPaste of ['\uFEFF' + validBoardJson, '  \r\n\uFEFF' + validBoardJson]) {
+    d.els['board-json-input'].value = bomPaste;
+    d.els['load-board-btn'].fire('click');
+    assert.equal(d.els['loader-error'].classList.contains('hidden'), false, 'BOM paste must show error');
+    assert.match(d.els['loader-error'].textContent, /INVALID_ENCODING_BOM/, 'BOM paste must report INVALID_ENCODING_BOM');
+    assert.match(d.badge(), /^Live Data \(/, 'BOM paste must keep previous Live badge');
+    assert.equal(d.kpi(), kpiBefore);
+    assert.doesNotMatch(d.tasksText(), /Should never load/);
+  }
+
+  // 2) Fetched raw bytes with UTF-8 BOM (0xEF 0xBB 0xBF) via arrayBuffer must be rejected, not stripped
+  const bomBytes = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(validBoardJson, 'utf8')]);
+  const regBytes = Buffer.from(validRegJson, 'utf8');
+  const bomFetch = async (url) => {
+    const buf = String(url).includes('registry.json') ? regBytes : bomBytes;
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    return {
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => ab,
+      text: async () => new TextDecoder('utf-8', { ignoreBOM: false }).decode(buf),
+    };
+  };
+  const dBomFetch = await bootDashboard(bomFetch);
+  assert.doesNotMatch(dBomFetch.badge(), /^Live Data \(/, 'BOM fetch must not be accepted as live');
+  assert.match(dBomFetch.badge(), /unavailable/);
+  assert.equal(dBomFetch.els['loader-error'].classList.contains('hidden'), false);
+  assert.match(dBomFetch.els['loader-error'].textContent, /INVALID_ENCODING_BOM/);
+  assert.doesNotMatch(dBomFetch.tasksText(), /Should never load/);
+});
+
+test('ROUND10-P1C #5b: dashboard explicitly rejects invalid UTF-8 bytes without replacement chars or mojibake', async () => {
+  const validBoardBytes = Buffer.from(JSON.stringify(boardFixture([taskFixture({ id: 'T-BADUTF8', title: 'Bad bytes' })])), 'utf8');
+  const validRegBytes = Buffer.from(JSON.stringify(registryFixture()), 'utf8');
+
+  const invalidSamples = [
+    ['lone 2-byte lead + ASCII', Buffer.from(validBoardBytes.toString('utf8').replace('Bad bytes', 'Bad __X__ bytes'), 'utf8')],
+    ['truncated 3-byte euro', Buffer.from(validBoardBytes.toString('utf8').replace('Bad bytes', 'Bad __Y__ bytes'), 'utf8')],
+    ['illegal 0xFF 0xFE bytes', Buffer.from(validBoardBytes.toString('utf8').replace('Bad bytes', 'Bad __Z__ bytes'), 'utf8')],
+  ];
+  const replaceBytes = (buf, marker, badSeq) => {
+    const m = Buffer.from(marker, 'utf8');
+    const idx = buf.indexOf(m);
+    assert.ok(idx >= 0);
+    return Buffer.concat([buf.slice(0, idx), Buffer.from(badSeq), buf.slice(idx + m.length)]);
+  };
+  invalidSamples[0][1] = replaceBytes(invalidSamples[0][1], '__X__', [0xC3, 0x28]);
+  invalidSamples[1][1] = replaceBytes(invalidSamples[1][1], '__Y__', [0xE2, 0x82]);
+  invalidSamples[2][1] = replaceBytes(invalidSamples[2][1], '__Z__', [0xFF, 0xFE]);
+
+  for (const [label, badBuf] of invalidSamples) {
+    const badFetch = async (url) => {
+      const buf = String(url).includes('registry.json') ? validRegBytes : badBuf;
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => ab,
+        // Lossy text() would silently turn bad bytes into U+FFFD — dashboard must NOT use it!
+        text: async () => new TextDecoder('utf-8', { fatal: false }).decode(buf),
+      };
+    };
+    const dBad = await bootDashboard(badFetch);
+    assert.doesNotMatch(dBad.badge(), /^Live Data \(/, `${label}: must not accept invalid UTF-8`);
+    assert.match(dBad.badge(), /unavailable/, `${label}: must stay unavailable`);
+    assert.equal(dBad.els['loader-error'].classList.contains('hidden'), false, `${label}: must surface error`);
+    assert.match(dBad.els['loader-error'].textContent, /INVALID_UTF8_ENCODING/, `${label}: must report INVALID_UTF8_ENCODING`);
+    assert.equal(dBad.tasksText().includes('\uFFFD'), false, `${label}: must never render U+FFFD replacement char`);
+    assert.doesNotMatch(dBad.tasksText(), /T-BADUTF8/);
+  }
+
+  // res.json()-only response (without arrayBuffer/text) must fail closed
+  const jsonOnlyFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => boardFixture([taskFixture({ id: 'T-JSONONLY', title: 'Should not load' })]),
+  });
+  const dJsonOnly = await bootDashboard(jsonOnlyFetch);
+  assert.doesNotMatch(dJsonOnly.badge(), /^Live Data \(/);
+  assert.match(dJsonOnly.els['loader-error'].textContent, /INVALID_RESPONSE_BODY/);
+  assert.doesNotMatch(dJsonOnly.tasksText(), /T-JSONONLY/);
+});

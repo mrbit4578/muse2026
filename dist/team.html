@@ -3169,7 +3169,7 @@
         const boardErrors = validateBoard(reloaded, validateNowMs, {
           requireVersion: Boolean(opts.requireVersion),
           requireCanonicalScope,
-          requireRootHistory: opts.requireRootHistory !== false,
+          requireRootHistory: Boolean(opts.requireRootHistory),
           allowActiveScopeConflicts: true,
         });
         if (boardErrors.length > 0) {
@@ -3219,32 +3219,72 @@
         prepared.committed = true;
         return prepared.op === 'heartbeat' ? 0 : board.tasks[prepared.taskIndex];
       }
+      const prevRevision = board.revision;
+      const hasOwnRevision = Object.prototype.hasOwnProperty.call(board, 'revision');
       if (prepared.op === 'heartbeat') {
-        for (let i = 0; i < board.tasks.length; i += 1) {
-          const dst = board.tasks[i];
-          const src = prepared.candidateBoard.tasks[i];
-          if (dst && src && dst.leaseUntil !== src.leaseUntil) {
-            dst.leaseUntil = src.leaseUntil;
+        const prevLeases = [];
+        try {
+          for (let i = 0; i < board.tasks.length; i += 1) {
+            const dst = board.tasks[i];
+            const src = prepared.candidateBoard.tasks[i];
+            if (dst && src && dst.leaseUntil !== src.leaseUntil) {
+              prevLeases.push([dst, Object.prototype.hasOwnProperty.call(dst, 'leaseUntil'), dst.leaseUntil]);
+              dst.leaseUntil = src.leaseUntil;
+            }
           }
+          board.revision = prepared.nextRevision;
+          prepared.committed = true;
+          return prepared.renewed;
+        } catch (err) {
+          for (let i = prevLeases.length - 1; i >= 0; i -= 1) {
+            const [dst, hadOwn, prevVal] = prevLeases[i];
+            try {
+              if (hadOwn) dst.leaseUntil = prevVal;
+              else delete dst.leaseUntil;
+            } catch (_) { /* best-effort rollback */ }
+          }
+          try {
+            if (hasOwnRevision) board.revision = prevRevision;
+            else delete board.revision;
+          } catch (_) { /* best-effort rollback */ }
+          throw err;
         }
-        board.revision = prepared.nextRevision;
-        prepared.committed = true;
-        return prepared.renewed;
       }
 
       const target = board.tasks[prepared.taskIndex];
       const next = prepared.nextTask;
-      for (const key of Object.getOwnPropertyNames(target)) {
-        if (!Object.prototype.hasOwnProperty.call(next, key)) {
-          delete target[key];
+      const prevTargetSnapshot = cloneJsonValue(target);
+      const prevTargetKeys = Object.getOwnPropertyNames(target);
+      try {
+        for (const key of prevTargetKeys) {
+          if (!Object.prototype.hasOwnProperty.call(next, key)) {
+            delete target[key];
+          }
         }
+        for (const key of Object.getOwnPropertyNames(next)) {
+          defineOwnField(target, key, cloneJsonValue(next[key]));
+        }
+        board.revision = prepared.nextRevision;
+        prepared.committed = true;
+        return target;
+      } catch (err) {
+        // Best-effort restore of target object and board.revision so caller never sees half-committed state
+        try {
+          for (const key of Object.getOwnPropertyNames(target)) {
+            if (!Object.prototype.hasOwnProperty.call(prevTargetSnapshot, key)) {
+              delete target[key];
+            }
+          }
+          for (const key of Object.getOwnPropertyNames(prevTargetSnapshot)) {
+            defineOwnField(target, key, cloneJsonValue(prevTargetSnapshot[key]));
+          }
+        } catch (_) { /* best-effort rollback */ }
+        try {
+          if (hasOwnRevision) board.revision = prevRevision;
+          else delete board.revision;
+        } catch (_) { /* best-effort rollback */ }
+        throw err;
       }
-      for (const key of Object.getOwnPropertyNames(next)) {
-        defineOwnField(target, key, cloneJsonValue(next[key]));
-      }
-      board.revision = prepared.nextRevision;
-      prepared.committed = true;
-      return target;
     }
 
     /**
@@ -3305,8 +3345,15 @@
       const startsFromReady = first.event === 'claim' || first.event === 'claimed';
       const isRootHistory = startsFromBacklog || startsFromReady;
 
+      const lastReadyIdx = history.map((h) => h && h.event).lastIndexOf('ready');
+      const postReadyTail = lastReadyIdx >= 0 ? history.slice(lastReadyIdx + 1) : [];
+      const hasPostReadyRootClaim =
+        task.status === 'done' &&
+        postReadyTail.length >= 4 &&
+        (postReadyTail[0].event === 'claim' || postReadyTail[0].event === 'claimed');
+
       if (task.status === 'done' || opts.requireRootHistory) {
-        if (!isRootHistory) {
+        if (!isRootHistory && !hasPostReadyRootClaim) {
           if (task.status === 'done') {
             const errs = [];
             const final = history[history.length - 1];
@@ -3439,11 +3486,12 @@
       if (isRootHistory || task.status === 'done') {
         const errors = [];
         if (task.status === 'done') {
+          const claimStart = isRootHistory ? 0 : lastReadyIdx + 1;
           const final = history[history.length - 1];
           const doneCount = history.filter((h) => h && h.event === 'done').length;
           const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
           const review = reviewIndex >= 0 ? history[reviewIndex] : null;
-          const claimed = history.slice(0, Math.max(reviewIndex, 0)).some(
+          const claimed = history.slice(claimStart, Math.max(reviewIndex, claimStart)).some(
             (h) => h && (h.event === 'claim' || h.event === 'reclaim' || h.event === 'claimed') && h.by === task.owner,
           );
           if (!final || final.event !== 'done' || final.by !== leadId || !Number.isFinite(parseRfc3339(final.at))) {
@@ -3461,7 +3509,26 @@
         }
 
         const initialStatus = startsFromBacklog ? 'backlog' : 'ready';
-        const replayRes = runFromInitialState(initialStatus, null, null);
+        const replayRes = isRootHistory
+          ? runFromInitialState(initialStatus, null, null)
+          : (() => {
+              const firstAtMs = parseRfc3339(first.at);
+              const activeLease = Number.isFinite(firstAtMs) ? new Date(firstAtMs + 120 * 60000).toISOString() : null;
+              const candidateStarts = [
+                ['backlog', null, null],
+                ['ready', null, null],
+                ['claimed', first.by, activeLease],
+                ['in_progress', first.by, activeLease],
+                ['blocked', first.by, activeLease],
+                ['review', first.by, activeLease],
+              ];
+              for (const [st, ow, ls] of candidateStarts) {
+                if ((st === 'claimed' || st === 'in_progress' || st === 'blocked' || st === 'review') && !ow) continue;
+                const res = runFromInitialState(st, ow, ls);
+                if (res.ok || res.code === 'OUT_OF_ORDER') return res;
+              }
+              return { ok: false, code: 'NO_LEGAL_PATH', message: 'history does not match any legal transition path' };
+            })();
         if (!replayRes.ok) {
           if (errors.length === 0) {
             errors.push(`task ${safeDiagnosticId(task.id)}: history replay failed (${replayRes.message})`);
@@ -4253,13 +4320,20 @@
     }
 
     async function readResponseStrictJson(res) {
+      if (typeof res.arrayBuffer === 'function') {
+        const ab = await res.arrayBuffer();
+        const tag = Object.prototype.toString.call(ab);
+        if (ArrayBuffer.isView(ab)) {
+          return contract.parseJsonStrict(new Uint8Array(ab.buffer, ab.byteOffset, ab.byteLength));
+        }
+        if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') {
+          return contract.parseJsonStrict(new Uint8Array(ab));
+        }
+        throw new contract.ContractError('INVALID_RESPONSE_BODY', 'strict_json', '$', 'Fetch response arrayBuffer returned invalid value');
+      }
       if (typeof res.text === 'function') {
         const rawText = await res.text();
         return contract.parseJsonStrict(rawText);
-      }
-      if (typeof res.json === 'function') {
-        const obj = await res.json();
-        return contract.parseJsonStrict(contract.canonicalJson(obj));
       }
       throw new contract.ContractError('INVALID_RESPONSE_BODY', 'strict_json', '$', 'Fetch response missing readable body');
     }
@@ -4437,14 +4511,24 @@
 
     loadBtn.addEventListener('click', function () {
       clearError();
-      const raw = jsonInputEl.value.trim();
-      if (!raw) {
-        showError('Please paste a board JSON object before loading.');
+      const rawInput = jsonInputEl.value;
+      if (typeof rawInput === 'string') {
+        const afterAsciiWs = rawInput.replace(/^[ \t\r\n]+/, '');
+        if (afterAsciiWs.length > 0 && afterAsciiWs.charCodeAt(0) === 0xFEFF) {
+          showError('Invalid board rejected (strict JSON: INVALID_ENCODING_BOM). Previous data kept.');
+          return;
+        }
+        if (!rawInput.trim()) {
+          showError('Please paste a board JSON object before loading.');
+          return;
+        }
+      } else if (!(rawInput instanceof Uint8Array)) {
+        showError('Invalid board rejected (strict JSON: INVALID_INPUT_TYPE). Previous data kept.');
         return;
       }
       let parsed;
       try {
-        parsed = contract.parseJsonStrict(raw);
+        parsed = contract.parseJsonStrict(rawInput);
       } catch (err) {
         const code = err && typeof err.code === 'string' ? err.code : 'PARSE_ERROR';
         showError('Invalid board rejected (strict JSON: ' + code + '). Previous data kept.');
@@ -4518,6 +4602,9 @@
       } catch (_err) {
         if (generation !== fetchGeneration || sourceMode === 'custom') return;
         lastFetchFailed = true;
+        if (_err && _err.category === 'strict_json' && typeof _err.code === 'string') {
+          showError('Invalid board rejected (strict JSON: ' + _err.code + '). Previous data kept.');
+        }
         if (lastLiveBoard && lastLiveAt) {
           if (!textareaDirty) jsonInputEl.value = contract.canonicalJson(lastLiveBoard, 2);
           renderBoard(lastLiveBoard, 'stale');

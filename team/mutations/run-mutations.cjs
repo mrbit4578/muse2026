@@ -302,7 +302,23 @@ function runAllMutations(rootDir, options) {
         ['--test', '--test-reporter=tap', ...mut.testFiles],
         { cwd: rootDir, encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024, env },
       );
-      const outcome = classifyTapOutcome(testRes, mut.testFiles);
+      let outcome = classifyTapOutcome(testRes, mut.testFiles);
+
+      // If a mutant declares expectedErrorCode, require its test files to explicitly assert err.code
+      if (mut.expectedErrorCode && outcome.status === 'killed') {
+        const escaped = mut.expectedErrorCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const codeAssertRe = new RegExp(`err\\.code\\s*===\\s*['"]${escaped}['"]`);
+        const hasErrCodeAssert = mut.testFiles.some((tf) => {
+          try {
+            return codeAssertRe.test(fs.readFileSync(path.join(rootDir, tf), 'utf8'));
+          } catch (_) {
+            return false;
+          }
+        });
+        if (!hasErrCodeAssert) {
+          outcome = { status: 'invalid', reason: 'MISSING_ERR_CODE_ASSERTION', killedBy: [] };
+        }
+      }
 
       if (outcome.status === 'killed') {
         killedCount += 1;
@@ -316,6 +332,7 @@ function runAllMutations(rootDir, options) {
         category: mut.category,
         invariantId: mut.invariantId,
         description: mut.description,
+        ...(mut.expectedErrorCode ? { expectedErrorCode: mut.expectedErrorCode } : {}),
         files: [...new Set(mut.edits.map((e) => e.file))],
         status: outcome.status,
         reason: outcome.reason,

@@ -745,8 +745,9 @@ test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are 
     assert.equal(sha256Hex(fs.readFileSync(target)), savedNearHash);
 
     // (b) Accepted ops survive reload & replay round-trip byte-for-byte
+    const targetB = path.join(tmp, 'board-b.json');
     const init = makeValidBoard(0);
-    boardApi.persistBoardAtomic(target, init, { now: NOW });
+    boardApi.persistBoardAtomic(targetB, init, { now: NOW });
     const live = structuredClone(init);
     const cmds = [
       { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: '2026-12-28T00:00:00Z', leaseMinutes: 60 },
@@ -755,12 +756,12 @@ test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are 
       { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: '2026-12-28T00:03:00Z' },
     ];
     for (const cmd of cmds) {
-      const out = boardApi.executeAndPersistOperation(target, live, cmd);
+      const out = boardApi.executeAndPersistOperation(targetB, live, cmd);
       assert.equal(out.ok, true);
       assert.equal(out.noop, false);
     }
     assert.equal(live.revision, 4);
-    const reloaded = boardApi.loadPersistedBoard(target, Date.parse('2026-12-28T00:04:00Z'));
+    const reloaded = boardApi.loadPersistedBoard(targetB, Date.parse('2026-12-28T00:04:00Z'));
     assert.deepEqual(reloaded, live);
     assert.deepEqual(boardApi.validateBoard(reloaded, Date.parse('2026-12-28T00:04:00Z')), []);
     assert.equal(boardApi.replayTaskHistory(reloaded.agents, reloaded.tasks[0], 'mese.mrbit').ok, true);
@@ -774,7 +775,7 @@ test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are 
     // (f) Simulated disk write failure in executeAndPersistOperation leaves in-memory state,
     // revision, AND persisted file completely unchanged with zero temp-file litter.
     const liveBeforeCrash = JSON.stringify(live);
-    const diskBytesBeforeCrash = fs.readFileSync(target);
+    const diskBytesBeforeCrash = fs.readFileSync(targetB);
     const diskHashBeforeCrash = sha256Hex(diskBytesBeforeCrash);
     const crashFs = {
       ...fs,
@@ -782,7 +783,7 @@ test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are 
     };
     assert.throws(
       () => boardApi.executeAndPersistOperation(
-        target,
+        targetB,
         live,
         { op: 'claim', taskId: 'T-2', agentId: 'muse.sro', now: '2026-12-28T00:05:00Z', leaseMinutes: 60 },
         { _fs: crashFs },
@@ -791,8 +792,8 @@ test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are 
     );
     assert.equal(JSON.stringify(live), liveBeforeCrash, 'in-memory board untouched after persist crash');
     assert.equal(live.revision, 4, 'revision untouched after persist crash');
-    assert.equal(sha256Hex(fs.readFileSync(target)), diskHashBeforeCrash, 'disk file untouched after persist crash');
-    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter after persist crash');
+    assert.equal(sha256Hex(fs.readFileSync(targetB)), diskHashBeforeCrash, 'disk file untouched after persist crash');
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ['board-b.json', 'board.json'], 'zero temp-file litter after persist crash');
 
     // Also confirm CRLF input is parsed identically by strict intake while rejected as non-canonical on disk
     const canonicalStr = boardApi.serializeBoardCanonical(reloaded, Date.parse('2026-12-28T00:04:00Z'));
@@ -914,5 +915,370 @@ test('ROUND10-P1B P1-2: final serialized size gate allows exact 1,048,576 bytes,
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// ROUND10-P1C: All 6 P1 regression tests
+// =========================================================================
+
+test('ROUND10-P1C #1: ordinary operations persist and round-trip cleanly across disk reload, replay, and CRLF intake', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1c-ord-'));
+  try {
+    const file = path.join(tmp, 'board.json');
+    const init = makeValidBoard(0);
+    init.tasks[0].status = 'backlog';
+    boardApi.persistBoardAtomic(file, init, { now: NOW });
+
+    const live = structuredClone(init);
+    const ops = [
+      { op: 'transition', taskId: 'T-1', agentId: 'mese.mrbit', status: 'ready', now: '2026-12-28T00:00:00Z' },
+      { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: '2026-12-28T00:01:00Z', leaseMinutes: 60 },
+      { op: 'heartbeat', agentId: 'muse.h', now: '2026-12-28T00:02:00Z', leaseMinutes: 60 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'in_progress', now: '2026-12-28T00:03:00Z' },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'blocked', now: '2026-12-28T00:04:00Z' },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'ready', now: '2026-12-28T00:05:00Z' },
+      { op: 'claim', taskId: 'T-1', agentId: 'muse.sro', now: '2026-12-28T00:06:00Z', leaseMinutes: 60 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.sro', status: 'in_progress', now: '2026-12-28T00:07:00Z' },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.sro', status: 'review', handoff: HANDOFF, now: '2026-12-28T00:08:00Z' },
+      { op: 'transition', taskId: 'T-1', agentId: 'mese.mrbit', status: 'in_progress', now: '2026-12-28T00:09:00Z', leaseMinutes: 60 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.sro', status: 'review', handoff: { summary: 'reworked', evidence: 'TAP pass', nextStep: 'lead confirm' }, now: '2026-12-28T00:10:00Z' },
+      { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: '2026-12-28T00:11:00Z' },
+    ];
+    for (const cmd of ops) {
+      const out = boardApi.executeAndPersistOperation(file, live, cmd);
+      assert.equal(out.ok, true);
+      assert.equal(out.noop, false);
+      assert.ok(out.persisted && out.persisted.ok === true);
+    }
+    const reloaded = boardApi.loadPersistedBoard(file, Date.parse('2026-12-28T00:12:00Z'));
+    assert.deepEqual(reloaded, live);
+    assert.equal(reloaded.revision, ops.length);
+    assert.equal(reloaded.tasks[0].status, 'done');
+    assert.equal(reloaded.tasks[0].owner, 'muse.sro');
+    assert.equal(reloaded.tasks[0].confirmedBy, 'mese.mrbit');
+
+    const replayed = boardApi.replayCommands(init, ops);
+    assert.equal(contract.canonicalJson(replayed), contract.canonicalJson(reloaded));
+
+    // Also verify ordinary operations succeed on valid non-done boards with partial/empty history
+    const partialBoard = makeValidBoard(0);
+    partialBoard.tasks[0] = {
+      ...partialBoard.tasks[0],
+      status: 'in_progress',
+      owner: 'muse.h',
+      leaseUntil: new Date(NOW + 3600000).toISOString(),
+      history: [{ at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'in_progress' }],
+    };
+    assert.deepEqual(boardApi.validateBoard(partialBoard, NOW), []);
+    const partialFile = path.join(tmp, 'partial.json');
+    boardApi.persistBoardAtomic(partialFile, partialBoard, { now: NOW });
+    boardApi.executeAndPersistOperation(partialFile, partialBoard, {
+      op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'blocked', now: NOW + 1000,
+    });
+    const reloadedPartial = boardApi.loadPersistedBoard(partialFile, NOW + 2000);
+    assert.equal(reloadedPartial.tasks[0].status, 'blocked');
+    assert.equal(reloadedPartial.revision, 1);
+
+    // CRLF intake of canonical serialized board parses identically
+    const crlfRaw = boardApi.serializeBoardCanonical(reloaded, Date.parse('2026-12-28T00:12:00Z')).replace(/\n/g, '\r\n');
+    assert.deepEqual(boardApi.parseBoardStrict(crlfRaw, Date.parse('2026-12-28T00:12:00Z')), reloaded);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ROUND10-P1C #2: review never gets stuck across empty history, partial history, bad handoff, scope conflict, and expired lease; forged done stays rejected', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1c-review-'));
+  try {
+    // (a) review with empty history (like DASH-VALID-01 / reviewNoHist):
+    // confirmDone MUST stay rejected, while rework and block->ready->claim->...->done recover cleanly on disk!
+    const fileA = path.join(tmp, 'review-empty-hist.json');
+    const rEmpty = makeValidBoard(1);
+    rEmpty.tasks[0] = {
+      ...rEmpty.tasks[0],
+      status: 'review',
+      owner: 'muse.h',
+      leaseUntil: new Date(NOW - 60000).toISOString(),
+      handoff: HANDOFF,
+      history: [],
+    };
+    boardApi.persistBoardAtomic(fileA, rEmpty, { now: NOW });
+
+    // Direct confirmDone must still fail closed
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(fileA, rEmpty, { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: NOW + 1000 }),
+      (err) => err && err.code === 'BOARD_INVARIANT_VIOLATION',
+    );
+    // Hijack claim must still fail closed with ILLEGAL_CLAIM_REVIEW
+    assert.throws(
+      () => boardApi.claimTask(rEmpty, 'T-1', 'muse.sro', NOW + 1000, 60),
+      (err) => err && err.code === 'ILLEGAL_CLAIM_REVIEW',
+    );
+
+    // Path 1: rework retryable state (review -> in_progress)
+    const rRework = structuredClone(rEmpty);
+    const fileRework = path.join(tmp, 'review-rework.json');
+    boardApi.persistBoardAtomic(fileRework, rRework, { now: NOW });
+    boardApi.executeAndPersistOperation(fileRework, rRework, {
+      op: 'transition', taskId: 'T-1', agentId: 'mese.mrbit', status: 'in_progress', now: NOW + 1000, leaseMinutes: 60,
+    });
+    assert.equal(boardApi.loadPersistedBoard(fileRework, NOW + 2000).tasks[0].status, 'in_progress');
+
+    // Path 2: full recovery to terminal done (review -> blocked -> ready -> claim -> in_progress -> review -> confirmDone)
+    const recoveryOps = [
+      { op: 'transition', taskId: 'T-1', agentId: 'mese.mrbit', status: 'blocked', now: NOW + 1000 },
+      { op: 'transition', taskId: 'T-1', agentId: 'mese.mrbit', status: 'ready', now: NOW + 2000 },
+      { op: 'claim', taskId: 'T-1', agentId: 'muse.sro', now: NOW + 3000, leaseMinutes: 60 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.sro', status: 'in_progress', now: NOW + 4000 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.sro', status: 'review', handoff: HANDOFF, now: NOW + 5000 },
+      { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: NOW + 6000 },
+    ];
+    for (const cmd of recoveryOps) {
+      boardApi.executeAndPersistOperation(fileA, rEmpty, cmd);
+    }
+    const doneLoaded = boardApi.loadPersistedBoard(fileA, NOW + 7000);
+    assert.equal(doneLoaded.tasks[0].status, 'done');
+    assert.equal(doneLoaded.tasks[0].owner, 'muse.sro');
+    assert.deepEqual(boardApi.validateBoard(doneLoaded, NOW + 7000), []);
+
+    // (b) Forged done histories (even after a fake 'ready'!) MUST still be rejected
+    const forgedCases = [
+      [{ at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'review' }, { at: '2026-12-28T00:01:00Z', by: 'mese.mrbit', event: 'done' }],
+      [{ at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'in_progress' }, { at: '2026-12-28T00:01:00Z', by: 'muse.h', event: 'review' }, { at: '2026-12-28T00:02:00Z', by: 'mese.mrbit', event: 'done' }],
+      [{ at: '2026-12-28T00:00:00Z', by: 'mese.mrbit', event: 'blocked' }, { at: '2026-12-28T00:01:00Z', by: 'mese.mrbit', event: 'ready' }, { at: '2026-12-28T00:02:00Z', by: 'muse.sro', event: 'claim' }, { at: '2026-12-28T00:03:00Z', by: 'muse.sro', event: 'review' }, { at: '2026-12-28T00:04:00Z', by: 'mese.mrbit', event: 'done' }],
+      [{ at: '2026-12-28T00:00:00Z', by: 'mese.mrbit', event: 'blocked' }, { at: '2026-12-28T00:01:00Z', by: 'mese.mrbit', event: 'ready' }, { at: '2026-12-28T00:02:00Z', by: 'muse.sro', event: 'claim' }, { at: '2026-12-28T00:03:00Z', by: 'muse.sro', event: 'in_progress' }, { at: '2026-12-28T00:04:00Z', by: 'muse.sro', event: 'review' }, { at: '2026-12-28T00:05:00Z', by: 'mese.mrbit', event: 'done' }, { at: '2026-12-28T00:06:00Z', by: 'mese.mrbit', event: 'done' }],
+    ];
+    for (const badHist of forgedCases) {
+      const fb = makeValidBoard(0);
+      fb.tasks[0] = {
+        ...fb.tasks[0],
+        status: 'done',
+        owner: 'muse.sro',
+        leaseUntil: null,
+        handoff: HANDOFF,
+        confirmedBy: 'mese.mrbit',
+        confirmedAt: badHist[badHist.length - 1].at,
+        selfConfirmed: false,
+        history: badHist,
+      };
+      assert.ok(boardApi.validateBoard(fb, Date.parse('2026-12-28T01:00:00Z')).length > 0, JSON.stringify(badHist));
+    }
+
+    // (c) review with incomplete handoff can still be reworked or blocked (never stuck)
+    const badHandoffBoard = makeValidBoard(0);
+    boardApi.claimTask(badHandoffBoard, 'T-1', 'muse.h', NOW, 60);
+    boardApi.transition(badHandoffBoard, 'T-1', 'muse.h', 'in_progress', null, NOW + 1000);
+    boardApi.transition(badHandoffBoard, 'T-1', 'muse.h', 'review', HANDOFF, NOW + 2000);
+    badHandoffBoard.tasks[0].handoff = { summary: '', evidence: '', nextStep: '' };
+    assert.throws(
+      () => boardApi.confirmDone(badHandoffBoard, 'T-1', 'mese.mrbit', NOW + 3000),
+      (err) => err && err.code === 'MISSING_HANDOFF_FIELD',
+    );
+    boardApi.transition(badHandoffBoard, 'T-1', 'mese.mrbit', 'in_progress', null, NOW + 3000, 60);
+    assert.equal(badHandoffBoard.tasks[0].status, 'in_progress');
+
+    // (d) review with overlapping active task rejects rework (SCOPE_OVERLAP) but can still exit via blocked -> ready
+    const clashBoard = makeValidBoard(0);
+    boardApi.claimTask(clashBoard, 'T-1', 'muse.h', NOW, 60);
+    boardApi.transition(clashBoard, 'T-1', 'muse.h', 'in_progress', null, NOW + 1000);
+    boardApi.transition(clashBoard, 'T-1', 'muse.h', 'review', HANDOFF, NOW + 2000);
+    clashBoard.tasks[1] = {
+      ...clashBoard.tasks[1],
+      status: 'in_progress',
+      owner: 'muse.sro',
+      scope: ['team/README.md'],
+      leaseUntil: new Date(NOW + 3600000).toISOString(),
+      history: [
+        { at: new Date(NOW).toISOString(), by: 'muse.sro', event: 'claim' },
+        { at: new Date(NOW + 1000).toISOString(), by: 'muse.sro', event: 'in_progress' },
+      ],
+    };
+    assert.throws(
+      () => boardApi.transition(clashBoard, 'T-1', 'mese.mrbit', 'in_progress', null, NOW + 3000, 60),
+      (err) => err && err.code === 'SCOPE_OVERLAP',
+    );
+    boardApi.transition(clashBoard, 'T-1', 'mese.mrbit', 'blocked', null, NOW + 3000);
+    boardApi.transition(clashBoard, 'T-1', 'mese.mrbit', 'ready', null, NOW + 4000);
+    assert.equal(clashBoard.tasks[0].status, 'ready');
+    assert.equal(clashBoard.tasks[0].owner, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ROUND10-P1C #3: disk stale-revision CAS prevents lost updates and preserves newer on-disk state', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1c-cas-'));
+  try {
+    const file = path.join(tmp, 'board.json');
+    const diskInit = makeValidBoard(0);
+    boardApi.persistBoardAtomic(file, diskInit, { now: NOW });
+
+    // Simulate two concurrent callers starting from revision 0
+    const callerA = structuredClone(diskInit);
+    const callerB = structuredClone(diskInit);
+
+    // Caller A commits T-1 -> disk advances to revision 1
+    boardApi.executeAndPersistOperation(file, callerA, {
+      op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW + 1000, leaseMinutes: 60,
+    });
+    const newerDiskBytes = fs.readFileSync(file);
+    const newerDiskHash = sha256Hex(newerDiskBytes);
+    assert.equal(callerA.revision, 1);
+
+    // Caller B (stale revision 0) tries to executeAndPersistOperation for T-2 -> MUST FAIL with STALE_BASE_REVISION
+    const staleSnapB = JSON.stringify(callerB);
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(file, callerB, {
+        op: 'claim', taskId: 'T-2', agentId: 'muse.sro', now: NOW + 2000, leaseMinutes: 60,
+      }),
+      (err) => err && err.code === 'STALE_BASE_REVISION',
+    );
+    assert.equal(JSON.stringify(callerB), staleSnapB, 'stale caller memory untouched');
+    assert.equal(sha256Hex(fs.readFileSync(file)), newerDiskHash, 'newer disk content preserved byte-for-byte');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter');
+
+    // Caller B trying a noop against newer disk revision also fails as stale
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(file, callerB, {
+        op: 'heartbeat', agentId: 'muse.sro', now: NOW + 2500, leaseMinutes: 60,
+      }),
+      (err) => err && err.code === 'STALE_BASE_REVISION',
+    );
+
+    // Direct persistBoardAtomic with lower revision (rev 0 over rev 1) rejected
+    assert.throws(
+      () => boardApi.persistBoardAtomic(file, callerB, { now: NOW + 3000 }),
+      (err) => err && err.code === 'STALE_BASE_REVISION',
+    );
+    assert.equal(sha256Hex(fs.readFileSync(file)), newerDiskHash);
+
+    // Direct persistBoardAtomic with explicit expectedRevision mismatch (same rev 1 write expecting rev 0) rejected
+    const sameRevConflict = makeValidBoard(1);
+    assert.throws(
+      () => boardApi.persistBoardAtomic(file, sameRevConflict, { now: NOW + 3000, expectedRevision: 0 }),
+      (err) => err && err.code === 'STALE_BASE_REVISION',
+    );
+    assert.equal(sha256Hex(fs.readFileSync(file)), newerDiskHash);
+
+    // Verify newer disk state still has T-1 owned by muse.h and T-2 unclaimed
+    const after = boardApi.loadPersistedBoard(file, NOW + 4000);
+    assert.equal(after.revision, 1);
+    assert.equal(after.tasks[0].owner, 'muse.h');
+    assert.equal(after.tasks[1].owner, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ROUND10-P1C #4: disk/memory atomicity fails closed on both disk-write and in-memory-commit failure injection', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1c-atom-'));
+  try {
+    const file = path.join(tmp, 'board.json');
+    const b = makeValidBoard(0);
+    boardApi.persistBoardAtomic(file, b, { now: NOW });
+    const origDiskBytes = fs.readFileSync(file);
+    const origDiskHash = sha256Hex(origDiskBytes);
+
+    // Side 1: Disk-side failure injection (writeSync, fsyncSync EIO, renameSync)
+    for (const [label, override] of [
+      ['writeSync error', { writeSync: () => { throw new Error('INJ_WRITE_FAIL'); } }],
+      ['fsyncSync EIO', { fsyncSync: () => { const e = new Error('INJ_FSYNC_EIO'); e.code = 'EIO'; throw e; } }],
+      ['renameSync error', { renameSync: () => { throw new Error('INJ_RENAME_FAIL'); } }],
+    ]) {
+      const memBefore = JSON.stringify(b);
+      assert.throws(
+        () => boardApi.executeAndPersistOperation(
+          file,
+          b,
+          { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW + 1000, leaseMinutes: 60 },
+          { _fs: { ...fs, ...override } },
+        ),
+        /INJ_/,
+        label,
+      );
+      assert.equal(JSON.stringify(b), memBefore, `${label}: memory unchanged`);
+      assert.equal(b.revision, 0, `${label}: revision unchanged`);
+      assert.equal(sha256Hex(fs.readFileSync(file)), origDiskHash, `${label}: disk unchanged`);
+      assert.deepEqual(fs.readdirSync(tmp), ['board.json'], `${label}: zero temp-file litter`);
+    }
+
+    // Side 2a: Frozen board / frozen task fails closed BEFORE touching disk
+    const frozenBoard = makeValidBoard(0);
+    Object.freeze(frozenBoard);
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(file, frozenBoard, {
+        op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW + 1000, leaseMinutes: 60,
+      }),
+      (err) => err && err.code === 'IMMUTABLE_BOARD_STATE',
+    );
+    assert.equal(sha256Hex(fs.readFileSync(file)), origDiskHash);
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json']);
+
+    // Side 2b: In-memory commit throws AFTER persistBoardAtomic succeeded (throwing setter on revision)
+    // Disk MUST be atomically rolled back to exact original bytes AND task must NOT remain half-mutated!
+    const throwingRevBoard = makeValidBoard(0);
+    let revVal = 0;
+    Object.defineProperty(throwingRevBoard, 'revision', {
+      enumerable: true,
+      configurable: true,
+      get() { return revVal; },
+      set(v) {
+        if (v === 1) throw new Error('INJ_MEM_COMMIT_FAIL');
+        revVal = v;
+      },
+    });
+    const origTaskSnap = JSON.stringify(throwingRevBoard.tasks[0]);
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(file, throwingRevBoard, {
+        op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW + 1000, leaseMinutes: 60,
+      }),
+      /INJ_MEM_COMMIT_FAIL/,
+    );
+    assert.equal(throwingRevBoard.revision, 0, 'in-memory revision stays 0');
+    assert.equal(JSON.stringify(throwingRevBoard.tasks[0]), origTaskSnap, 'in-memory task rolled back cleanly');
+    assert.equal(sha256Hex(fs.readFileSync(file)), origDiskHash, 'disk rolled back byte-for-byte after mem commit failure');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter after rollback');
+
+    // Side 2c: Non-existent target file removed if in-memory commit fails after creating it
+    const newFile = path.join(tmp, 'brand-new.json');
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(newFile, throwingRevBoard, {
+        op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW + 1000, leaseMinutes: 60,
+      }),
+      /INJ_MEM_COMMIT_FAIL/,
+    );
+    assert.equal(fs.existsSync(newFile), false, 'newly created disk file removed on mem commit failure');
+    assert.equal(JSON.stringify(throwingRevBoard.tasks[0]), origTaskSnap);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ROUND10-P1C #6: mutation runner rejects M06-style mutant as invalid if its test lacks an explicit err.code assertion', () => {
+  const fixtureDir = makeCandidateFixture();
+  try {
+    const testPath = path.join(fixtureDir, 'tests/team-board.test.cjs');
+    // Replace err.code check with regex-only check inside isolated fixture copy
+    const weakenedTest = fs.readFileSync(testPath, 'utf8').replace(
+      "err && err.code === 'ILLEGAL_CLAIM_STATUS' && /cannot be claimed.*blocked/.test(err.message)",
+      '/cannot be claimed.*blocked/',
+    );
+    assert.ok(!weakenedTest.includes("err.code === 'ILLEGAL_CLAIM_STATUS'"));
+    fs.writeFileSync(testPath, weakenedTest, 'utf8');
+
+    const { MUTATIONS } = require('../team/mutations/definitions.cjs');
+    const m06 = MUTATIONS.find((m) => m.id === 'M06');
+    assert.equal(m06.expectedErrorCode, 'ILLEGAL_CLAIM_STATUS');
+
+    const summary = runAllMutations(fixtureDir, {
+      mutations: [m06],
+      allowCustomCount: true,
+    });
+    assert.equal(summary.killed, 0, 'regex-only assertion must NOT earn killed credit for M06');
+    assert.equal(summary.invalid, 1);
+    assert.equal(summary.mutations[0].reason, 'MISSING_ERR_CODE_ASSERTION');
+  } finally {
+    fs.rmSync(fixtureDir, { recursive: true, force: true });
   }
 });

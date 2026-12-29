@@ -67,13 +67,20 @@ function validateDashboardIntake(board) {
 }
 
 async function readResponseStrictJson(res) {
+  if (typeof res.arrayBuffer === 'function') {
+    const ab = await res.arrayBuffer();
+    const tag = Object.prototype.toString.call(ab);
+    if (ArrayBuffer.isView(ab)) {
+      return contract.parseJsonStrict(new Uint8Array(ab.buffer, ab.byteOffset, ab.byteLength));
+    }
+    if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') {
+      return contract.parseJsonStrict(new Uint8Array(ab));
+    }
+    throw new contract.ContractError('INVALID_RESPONSE_BODY', 'strict_json', '$', 'Fetch response arrayBuffer returned invalid value');
+  }
   if (typeof res.text === 'function') {
     const rawText = await res.text();
     return contract.parseJsonStrict(rawText);
-  }
-  if (typeof res.json === 'function') {
-    const obj = await res.json();
-    return contract.parseJsonStrict(contract.canonicalJson(obj));
   }
   throw new contract.ContractError('INVALID_RESPONSE_BODY', 'strict_json', '$', 'Fetch response missing readable body');
 }
@@ -251,14 +258,24 @@ function clearError() {
 
 loadBtn.addEventListener('click', function () {
   clearError();
-  const raw = jsonInputEl.value.trim();
-  if (!raw) {
-    showError('Please paste a board JSON object before loading.');
+  const rawInput = jsonInputEl.value;
+  if (typeof rawInput === 'string') {
+    const afterAsciiWs = rawInput.replace(/^[ \t\r\n]+/, '');
+    if (afterAsciiWs.length > 0 && afterAsciiWs.charCodeAt(0) === 0xFEFF) {
+      showError('Invalid board rejected (strict JSON: INVALID_ENCODING_BOM). Previous data kept.');
+      return;
+    }
+    if (!rawInput.trim()) {
+      showError('Please paste a board JSON object before loading.');
+      return;
+    }
+  } else if (!(rawInput instanceof Uint8Array)) {
+    showError('Invalid board rejected (strict JSON: INVALID_INPUT_TYPE). Previous data kept.');
     return;
   }
   let parsed;
   try {
-    parsed = contract.parseJsonStrict(raw);
+    parsed = contract.parseJsonStrict(rawInput);
   } catch (err) {
     const code = err && typeof err.code === 'string' ? err.code : 'PARSE_ERROR';
     showError('Invalid board rejected (strict JSON: ' + code + '). Previous data kept.');
@@ -332,6 +349,9 @@ async function loadLiveOrFallback() {
   } catch (_err) {
     if (generation !== fetchGeneration || sourceMode === 'custom') return;
     lastFetchFailed = true;
+    if (_err && _err.category === 'strict_json' && typeof _err.code === 'string') {
+      showError('Invalid board rejected (strict JSON: ' + _err.code + '). Previous data kept.');
+    }
     if (lastLiveBoard && lastLiveAt) {
       if (!textareaDirty) jsonInputEl.value = contract.canonicalJson(lastLiveBoard, 2);
       renderBoard(lastLiveBoard, 'stale');

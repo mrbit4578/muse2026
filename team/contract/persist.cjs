@@ -50,7 +50,7 @@ function serializeBoardCanonical(board, now = Date.now(), options) {
   const errors = contract.validateBoard(candidate, now, {
     requireVersion: opts.requireVersion !== false,
     requireCanonicalScope: opts.requireCanonicalScope !== false,
-    requireRootHistory: opts.requireRootHistory !== false,
+    requireRootHistory: Boolean(opts.requireRootHistory),
     allowActiveScopeConflicts: Boolean(opts.allowActiveScopeConflicts),
   });
   if (errors.length > 0) {
@@ -101,36 +101,73 @@ function safeUnlink(fsImpl, filePath) {
   }
 }
 
-function persistBoardAtomic(filePath, board, options) {
-  const opts = options || {};
-  const fsImpl = opts._fs || fs;
-  if (typeof filePath !== 'string' || !filePath.trim()) {
-    throw new contract.ContractError('INVALID_PERSIST_PATH', 'persistence', '$', 'persist path must be a non-empty string');
+function fsyncDirBestEffort(fsImpl, dir) {
+  if (typeof fsImpl.openSync !== 'function' || typeof fsImpl.fsyncSync !== 'function') return;
+  let dirFd = null;
+  try {
+    dirFd = fsImpl.openSync(dir, (fsImpl.constants || fs.constants).O_RDONLY);
+    fsyncBestEffort(fsImpl, dirFd, true);
+  } catch (err) {
+    const code = err && err.code;
+    if (FSYNC_UNSUPPORTED_CODES.has(code) || code === 'EACCES' || code === 'EPERM') return;
+    throw err;
+  } finally {
+    if (dirFd !== null) {
+      try { fsImpl.closeSync(dirFd); } catch (_) { /* ignore close after fsync */ }
+    }
   }
-  const resolved = path.resolve(filePath);
-  const now = opts.now !== undefined ? opts.now : Date.now();
-  // Validate strictly BEFORE creating any temp file or touching the filesystem
-  const canonicalText = serializeBoardCanonical(board, now, opts);
-  const buf = Buffer.from(canonicalText, 'utf8');
+}
 
+function readDiskSnapshotIfExists(fsImpl, resolved) {
+  let st;
+  try {
+    st = fsImpl.lstatSync(resolved);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, rawBytes: null, revision: null };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new contract.ContractError('INVALID_PERSIST_TARGET', 'persistence', '$', 'persist target must be a regular file');
+  }
+  const rawBytes = fsImpl.readFileSync(resolved);
+  if (!Buffer.isBuffer(rawBytes)) {
+    throw new contract.ContractError('INVALID_PERSIST_READ', 'persistence', '$', 'expected raw byte buffer');
+  }
+  const parsed = contract.parseJsonStrict(rawBytes);
+  const revision = contract.getBoardRevision(parsed);
+  return { exists: true, rawBytes, revision };
+}
+
+function assertDiskRevisionCas(disk, writeRevision, opts) {
+  const hasExpected = Object.prototype.hasOwnProperty.call(opts, 'expectedRevision') && opts.expectedRevision !== undefined;
+  if (hasExpected) {
+    const expected = opts.expectedRevision;
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+      throw new contract.ContractError('INVALID_REVISION', 'contract', 'expectedRevision', 'expectedRevision must be a non-negative integer');
+    }
+    if (disk.exists && disk.revision !== expected) {
+      throw new contract.ContractError(
+        'STALE_BASE_REVISION',
+        'concurrency',
+        'board.revision',
+        `stale disk revision: expected ${expected}, got ${disk.revision}`,
+      );
+    }
+  } else if (disk.exists && writeRevision < disk.revision) {
+    throw new contract.ContractError(
+      'STALE_BASE_REVISION',
+      'concurrency',
+      'board.revision',
+      `stale disk revision: target revision ${disk.revision} is newer than write revision ${writeRevision}`,
+    );
+  }
+}
+
+function writeRawBytesAtomic(fsImpl, resolved, buf, preCheck) {
   const dir = path.dirname(resolved);
   const base = path.basename(resolved);
-  const dirStat = fsImpl.lstatSync(dir);
-  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-    throw new contract.ContractError('INVALID_PERSIST_DIR', 'persistence', '$', 'persist directory must be a real directory');
-  }
-
-  // Reject symlink destination before write/rename
-  try {
-    const destStat = fsImpl.lstatSync(resolved);
-    if (destStat.isSymbolicLink() || !destStat.isFile()) {
-      throw new contract.ContractError('INVALID_PERSIST_TARGET', 'persistence', '$', 'persist target must be a regular file');
-    }
-  } catch (err) {
-    if (err instanceof contract.ContractError) throw err;
-    if (!err || err.code !== 'ENOENT') throw err;
-  }
-
   tempCounter += 1;
   const nonce = crypto.randomBytes(8).toString('hex');
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${tempCounter}.${nonce}.tmp`);
@@ -147,41 +184,11 @@ function persistBoardAtomic(filePath, board, options) {
     fsImpl.closeSync(fd);
     fd = null;
 
-    // Re-check destination is not a symlink right before rename
-    try {
-      const destStatAfter = fsImpl.lstatSync(resolved);
-      if (destStatAfter.isSymbolicLink() || !destStatAfter.isFile()) {
-        throw new contract.ContractError('INVALID_PERSIST_TARGET', 'persistence', '$', 'persist target must be a regular file');
-      }
-    } catch (err) {
-      if (err instanceof contract.ContractError) throw err;
-      if (!err || err.code !== 'ENOENT') throw err;
-    }
+    if (typeof preCheck === 'function') preCheck();
 
     fsImpl.renameSync(tmpPath, resolved);
     renamed = true;
-
-    // Best-effort directory fsync so the directory entry rename is durable
-    if (typeof fsImpl.openSync === 'function' && typeof fsImpl.fsyncSync === 'function') {
-      let dirFd = null;
-      try {
-        dirFd = fsImpl.openSync(dir, (fsImpl.constants || fs.constants).O_RDONLY);
-        fsyncBestEffort(fsImpl, dirFd, true);
-      } catch (_) {
-        // Directory fsync not supported on all filesystems/platforms
-      } finally {
-        if (dirFd !== null) {
-          try { fsImpl.closeSync(dirFd); } catch (_) { /* ignore */ }
-        }
-      }
-    }
-
-    return {
-      ok: true,
-      bytes: buf.length,
-      sha256: crypto.createHash('sha256').update(buf).digest('hex'),
-      revision: contract.getBoardRevision(board),
-    };
+    fsyncDirBestEffort(fsImpl, dir);
   } catch (err) {
     if (fd !== null) {
       try { fsImpl.closeSync(fd); } catch (_) { /* ignore */ }
@@ -192,6 +199,43 @@ function persistBoardAtomic(filePath, board, options) {
     }
     throw err;
   }
+}
+
+function persistBoardAtomic(filePath, board, options) {
+  const opts = options || {};
+  const fsImpl = opts._fs || fs;
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new contract.ContractError('INVALID_PERSIST_PATH', 'persistence', '$', 'persist path must be a non-empty string');
+  }
+  const resolved = path.resolve(filePath);
+  const now = opts.now !== undefined ? opts.now : Date.now();
+  // Validate strictly BEFORE creating any temp file or touching the filesystem
+  const canonicalText = serializeBoardCanonical(board, now, opts);
+  const buf = Buffer.from(canonicalText, 'utf8');
+  const writeRevision = contract.getBoardRevision(board);
+
+  const dir = path.dirname(resolved);
+  const dirStat = fsImpl.lstatSync(dir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new contract.ContractError('INVALID_PERSIST_DIR', 'persistence', '$', 'persist directory must be a real directory');
+  }
+
+  // Validate regular-file target and check disk revision CAS before opening a temp file
+  const diskBefore = readDiskSnapshotIfExists(fsImpl, resolved);
+  assertDiskRevisionCas(diskBefore, writeRevision, opts);
+
+  writeRawBytesAtomic(fsImpl, resolved, buf, () => {
+    // Re-check regular-file target and revision CAS immediately before rename
+    const diskPreRename = readDiskSnapshotIfExists(fsImpl, resolved);
+    assertDiskRevisionCas(diskPreRename, writeRevision, opts);
+  });
+
+  return {
+    ok: true,
+    bytes: buf.length,
+    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    revision: writeRevision,
+  };
 }
 
 function loadPersistedBoard(filePath, now = Date.now(), options) {
@@ -209,7 +253,10 @@ function loadPersistedBoard(filePath, now = Date.now(), options) {
   if (!Buffer.isBuffer(rawBytes)) {
     throw new contract.ContractError('INVALID_PERSIST_READ', 'persistence', '$', 'expected raw byte buffer');
   }
-  const parsed = contract.parseBoardStrict(rawBytes, now, opts);
+  const parsed = contract.parseBoardStrict(rawBytes, now, {
+    ...opts,
+    requireRootHistory: Boolean(opts.requireRootHistory),
+  });
   contract.requireExactlyOneLead(parsed.agents, 'board.agents');
   if (opts.allowNonCanonicalBytes !== true) {
     const expectedText = contract.canonicalJson(parsed, 2) + '\n';
@@ -226,14 +273,46 @@ function loadPersistedBoard(filePath, now = Date.now(), options) {
   return parsed;
 }
 
+function restoreBoardInMemory(board, prevSnapshot) {
+  if (!board || typeof board !== 'object') return;
+  try {
+    if (Array.isArray(prevSnapshot.tasks) && Array.isArray(board.tasks)) {
+      for (let i = 0; i < prevSnapshot.tasks.length; i += 1) {
+        const dst = board.tasks[i];
+        const src = prevSnapshot.tasks[i];
+        if (!dst || !src || typeof dst !== 'object' || typeof src !== 'object') continue;
+        for (const k of Object.getOwnPropertyNames(dst)) {
+          if (!Object.prototype.hasOwnProperty.call(src, k)) delete dst[k];
+        }
+        for (const k of Object.getOwnPropertyNames(src)) {
+          Object.defineProperty(dst, k, {
+            value: contract.cloneJsonValue(src[k]),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        }
+      }
+    }
+    if (prevSnapshot.hasOwnRevision) {
+      board.revision = prevSnapshot.revision;
+    } else {
+      delete board.revision;
+    }
+  } catch (_) {
+    /* best-effort in-memory restore after commit failure */
+  }
+}
+
 function executeAndPersistOperation(filePath, board, command, options) {
   const opts = options || {};
+  const fsImpl = opts._fs || fs;
   const prepared = contract.prepareOperation(board, command, opts);
   const strictOpts = {
     ...opts,
     requireVersion: opts.requireVersion !== false,
     requireCanonicalScope: opts.requireCanonicalScope !== false,
-    requireRootHistory: opts.requireRootHistory !== false,
+    requireRootHistory: Boolean(opts.requireRootHistory),
   };
   contract.validatePrepared(prepared, strictOpts);
   if (prepared.committed === true) {
@@ -248,14 +327,78 @@ function executeAndPersistOperation(filePath, board, command, options) {
       `stale base revision: expected ${prepared.baseRevision}, got ${currentRevision}`,
     );
   }
-  const persistOpts = { ...strictOpts, now: prepared.nowMs };
+  if (
+    Object.prototype.hasOwnProperty.call(opts, 'expectedRevision') &&
+    opts.expectedRevision !== undefined &&
+    opts.expectedRevision !== prepared.baseRevision
+  ) {
+    throw new contract.ContractError(
+      'STALE_BASE_REVISION',
+      'concurrency',
+      'board.revision',
+      `stale base revision: expected ${opts.expectedRevision}, got ${prepared.baseRevision}`,
+    );
+  }
+
+  const resolved = path.resolve(filePath);
+  const diskBefore = readDiskSnapshotIfExists(fsImpl, resolved);
+  assertDiskRevisionCas(diskBefore, prepared.nextRevision, { expectedRevision: prepared.baseRevision });
+
+  // Fail closed before touching disk if caller board/task object is frozen
+  if (!prepared.noop) {
+    if (Object.isFrozen(board)) {
+      throw new contract.ContractError('IMMUTABLE_BOARD_STATE', 'persistence', 'board', 'cannot commit into frozen board object');
+    }
+    if (prepared.taskIndex >= 0 && Object.isFrozen(board.tasks[prepared.taskIndex])) {
+      throw new contract.ContractError('IMMUTABLE_BOARD_STATE', 'persistence', 'task', 'cannot commit into frozen task object');
+    }
+  }
+
+  const prevMemSnapshot = {
+    hasOwnRevision: Object.prototype.hasOwnProperty.call(board, 'revision'),
+    revision: board.revision,
+    tasks: contract.cloneJsonValue(board.tasks),
+  };
+
+  const persistOpts = {
+    ...strictOpts,
+    now: prepared.nowMs,
+    expectedRevision: prepared.baseRevision,
+  };
   let persistMeta = null;
+  let diskWritten = false;
   if (prepared.noop) {
     serializeBoardCanonical(prepared.candidateBoard, prepared.nowMs, persistOpts);
   } else {
     persistMeta = persistBoardAtomic(filePath, prepared.candidateBoard, persistOpts);
+    diskWritten = true;
   }
-  const result = contract.commitPrepared(board, prepared);
+
+  let result;
+  try {
+    result = contract.commitPrepared(board, prepared);
+  } catch (commitErr) {
+    if (diskWritten) {
+      try {
+        if (diskBefore.exists) {
+          writeRawBytesAtomic(fsImpl, resolved, diskBefore.rawBytes);
+        } else {
+          safeUnlink(fsImpl, resolved);
+        }
+      } catch (rollbackErr) {
+        restoreBoardInMemory(board, prevMemSnapshot);
+        throw new contract.ContractError(
+          'COMMIT_ROLLBACK_FAILED',
+          'persistence',
+          '$',
+          `in-memory commit failed and disk rollback failed: ${(rollbackErr && rollbackErr.message) || 'unknown error'}`,
+        );
+      }
+    }
+    restoreBoardInMemory(board, prevMemSnapshot);
+    throw commitErr;
+  }
+
   return {
     ok: true,
     noop: prepared.noop,
