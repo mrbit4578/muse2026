@@ -596,6 +596,8 @@
             if (!final || final.event !== 'done' || final.by !== leadId
               || !Number.isFinite(parseRfc3339(final.at))) errors.push('done history must end with lead confirmation');
             if (!review || review.by !== t.owner || !claimed) errors.push('done history must show owner claim then review');
+            if (history.filter((h) => h && h.event === 'done').length > 1) errors.push('done history must not have duplicate done events');
+            if (reviewIndex >= 0 && reviewIndex !== history.length - 2) errors.push('done history must not have intervening events between review and done');
             if (t.confirmedBy !== leadId) errors.push('done without lead confirmation (confirmedBy must be team_lead)');
             if (!Number.isFinite(parseRfc3339(t.confirmedAt)) || !final
               || parseRfc3339(t.confirmedAt) !== parseRfc3339(final.at)) errors.push('confirmedAt must match final done history event');

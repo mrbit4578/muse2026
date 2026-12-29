@@ -234,6 +234,12 @@ function validateBoard(board, now = Date.now()) {
       if (!review || review.by !== t.owner || !claimed) {
         errors.push(`task ${t.id}: done history must show owner claim then review`);
       }
+      if (history.filter((h) => h && h.event === 'done').length > 1) {
+        errors.push(`task ${t.id}: done history must not have duplicate done events`);
+      }
+      if (reviewIndex >= 0 && reviewIndex !== history.length - 2) {
+        errors.push(`task ${t.id}: done history must not have intervening events between review and done`);
+      }
       if (t.confirmedBy !== leadId) {
         errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
       }

@@ -599,3 +599,9 @@ test('round8 STALE threshold and heartbeat guidance', async () => {
   assert.match(d2.alerts(), /reclaim needed \(heartbeat cannot revive a dead lease\)/);
   assert.doesNotMatch(d2.alerts(), /owner heartbeat/);
 });
+
+test('round9 intake: rejects duplicate done events and intervening events between review and done', () => {
+  const content = fs.readFileSync(htmlPath, 'utf8');
+  assert.match(content, /done history must not have duplicate done events/);
+  assert.match(content, /done history must not have intervening events between review and done/);
+});
