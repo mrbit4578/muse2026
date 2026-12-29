@@ -37,7 +37,9 @@ module.exports = {
   replayTaskHistory: contract.replayTaskHistory,
   parseBoardStrict: contract.parseBoardStrict,
   parseJsonStrict: contract.parseJsonStrict,
+  MAX_PERSIST_BYTES: persist.MAX_PERSIST_BYTES,
   serializeBoardCanonical: persist.serializeBoardCanonical,
   persistBoardAtomic: persist.persistBoardAtomic,
   loadPersistedBoard: persist.loadPersistedBoard,
+  executeAndPersistOperation: persist.executeAndPersistOperation,
 };

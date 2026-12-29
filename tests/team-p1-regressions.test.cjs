@@ -7,6 +7,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -564,5 +565,354 @@ test('P1-5 mutation runner: syntax errors and module load errors are classified 
     );
   } finally {
     fs.rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// ROUND10-P1B: P1-1 Accepted Operation Invariant & P1-2 Final Size Gate
+// =========================================================================
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function makeBoardWithExactUtf8Bytes(targetBytes, padUnit = 'a', extraAscii = '') {
+  const b = {
+    version: 1,
+    revision: 0,
+    agents: [
+      { id: 'mese.mrbit', role: 'team_lead' },
+      { id: 'muse.h', role: 'member' },
+    ],
+    tasks: [
+      {
+        id: 'T-1',
+        title: 'P',
+        status: 'ready',
+        owner: null,
+        leaseUntil: null,
+        project: 'project-1',
+        scope: ['team/README.md'],
+        history: [],
+      },
+    ],
+  };
+  const baseText = contract.canonicalJson(b, 2) + '\n';
+  const baseBytes = Buffer.byteLength(baseText, 'utf8');
+  const unitBytes = Buffer.byteLength(padUnit, 'utf8');
+  const extraBytes = Buffer.byteLength(extraAscii, 'utf8');
+  const remaining = targetBytes - baseBytes - extraBytes;
+  assert.ok(remaining >= 0, `targetBytes (${targetBytes}) must be >= baseBytes (${baseBytes}) + extraBytes (${extraBytes})`);
+  const count = Math.floor(remaining / unitBytes);
+  const filler = 'a'.repeat(remaining - count * unitBytes);
+  b.tasks[0].title = 'P' + padUnit.repeat(count) + filler + extraAscii;
+  const finalText = contract.canonicalJson(b, 2) + '\n';
+  assert.equal(Buffer.byteLength(finalText, 'utf8'), targetBytes, 'helper must hit exact UTF-8 byte target');
+  return { board: b, text: finalText };
+}
+
+test('ROUND10-P1B P1-1: non-replayable and non-persistable candidate states are rejected before mutation, revision increment, or disk write; accepted ops survive reload/replay', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1b-invariant-'));
+  try {
+    const target = path.join(tmp, 'board.json');
+
+    // (a1) Valid-looking confirmDone on a review task missing root history must be rejected
+    // before mutating state, incrementing revision, or touching the persisted file.
+    const reviewNoHist = makeValidBoard(3);
+    reviewNoHist.tasks[0] = {
+      ...reviewNoHist.tasks[0],
+      status: 'review',
+      owner: 'muse.h',
+      leaseUntil: new Date(NOW + 3600000).toISOString(),
+      handoff: HANDOFF,
+      history: [],
+    };
+    boardApi.persistBoardAtomic(target, reviewNoHist, { now: NOW });
+    const savedBytes1 = fs.readFileSync(target);
+    const savedHash1 = sha256Hex(savedBytes1);
+    const memSnap1 = JSON.stringify(reviewNoHist);
+
+    assert.throws(
+      () => boardApi.confirmDone(reviewNoHist, 'T-1', 'mese.mrbit', NOW + 1000),
+      (err) => err && err.code === 'BOARD_INVARIANT_VIOLATION',
+    );
+    assert.equal(JSON.stringify(reviewNoHist), memSnap1, 'in-memory state unchanged on non-replayable confirmDone');
+    assert.equal(reviewNoHist.revision, 3, 'revision unchanged on non-replayable confirmDone');
+
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(
+        target,
+        reviewNoHist,
+        { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: NOW + 1000 },
+      ),
+      (err) => err && err.code === 'BOARD_INVARIANT_VIOLATION',
+    );
+    assert.equal(JSON.stringify(reviewNoHist), memSnap1);
+    assert.equal(reviewNoHist.revision, 3);
+    assert.equal(sha256Hex(fs.readFileSync(target)), savedHash1, 'disk file unchanged on rejection');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter');
+
+    // (a2) Valid individual op on T-1 rejected when aggregate candidate board cannot be serialized
+    // (lone surrogate on unrelated task) or fails closed contract (unknown field on unrelated task).
+    const badSurrogate = makeValidBoard(5);
+    badSurrogate.tasks[1].title = 'Bad\uD800surrogate';
+    const surrSnap = JSON.stringify(badSurrogate);
+    assert.throws(
+      () => boardApi.claimTask(badSurrogate, 'T-1', 'muse.h', NOW),
+      (err) => err && (err.code === 'INVALID_SURROGATE_ENCODING' || err.code === 'INVALID_BOARD_STATE'),
+    );
+    assert.equal(JSON.stringify(badSurrogate), surrSnap, 'state unchanged when aggregate board has lone surrogate');
+    assert.equal(badSurrogate.revision, 5);
+
+    // Direct prepare -> validatePrepared bypasses pre-board validation and catches lone surrogate in validatePrepared
+    const badSurrogatePrepared = boardApi.prepareOperation(badSurrogate, { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW }, { skipPreBoardValidate: true });
+    assert.throws(
+      () => boardApi.validatePrepared(badSurrogatePrepared),
+      (err) => err && err.code === 'INVALID_SURROGATE_ENCODING',
+    );
+    assert.equal(JSON.stringify(badSurrogate), surrSnap);
+    assert.equal(badSurrogate.revision, 5);
+
+    const badUnknownField = makeValidBoard(7);
+    badUnknownField.tasks[1].extraUnexpected = 'nope';
+    const unkSnap = JSON.stringify(badUnknownField);
+    assert.throws(
+      () => boardApi.claimTask(badUnknownField, 'T-1', 'muse.h', NOW),
+      (err) => err && (err.code === 'UNKNOWN_FIELD' || err.code === 'INVALID_BOARD_STATE'),
+    );
+    assert.equal(JSON.stringify(badUnknownField), unkSnap, 'state unchanged when aggregate board has unknown field');
+    assert.equal(badUnknownField.revision, 7);
+
+    // Also prove validatePrepared rejects unknown field on aggregate board even when pre-board check skipped
+    const badUnknownPrepared = boardApi.prepareOperation(badUnknownField, { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW }, { skipPreBoardValidate: true });
+    assert.throws(
+      () => boardApi.validatePrepared(badUnknownPrepared),
+      (err) => err && err.code === 'UNKNOWN_FIELD',
+    );
+    assert.equal(JSON.stringify(badUnknownField), unkSnap);
+    assert.equal(badUnknownField.revision, 7);
+
+    // (a3) Valid transition to review whose handoff pushes aggregate board to 1,048,577 bytes
+    // is rejected before mutation, revision increment, or replacing the existing file.
+    const nearLimit = makeValidBoard(9);
+    boardApi.claimTask(nearLimit, 'T-1', 'muse.h', NOW, 60);
+    boardApi.transition(nearLimit, 'T-1', 'muse.h', 'in_progress', null, NOW + 1000);
+    boardApi.persistBoardAtomic(target, nearLimit, { now: NOW + 1000 });
+    const savedNearBytes = fs.readFileSync(target);
+    const savedNearHash = sha256Hex(savedNearBytes);
+    const nearSnap = JSON.stringify(nearLimit);
+    const nearRev = nearLimit.revision;
+
+    const hugeHandoff = {
+      summary: 'S'.repeat(boardApi.MAX_PERSIST_BYTES),
+      evidence: 'TAP pass',
+      nextStep: 'lead confirm',
+    };
+    assert.throws(
+      () => boardApi.transition(nearLimit, 'T-1', 'muse.h', 'review', hugeHandoff, NOW + 2000),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+    assert.equal(JSON.stringify(nearLimit), nearSnap, 'in-memory board unchanged when op exceeds size cap');
+    assert.equal(nearLimit.revision, nearRev, 'revision unchanged when op exceeds size cap');
+
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(
+        target,
+        nearLimit,
+        { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'review', handoff: hugeHandoff, now: NOW + 2000 },
+      ),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+    assert.equal(JSON.stringify(nearLimit), nearSnap);
+    assert.equal(nearLimit.revision, nearRev);
+    assert.equal(sha256Hex(fs.readFileSync(target)), savedNearHash, 'old file preserved byte-for-byte');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json']);
+
+    // (a4) Missing board.version rejected by executeAndPersistOperation with zero mutation/write
+    const noVer = makeValidBoard(0);
+    delete noVer.version;
+    const noVerSnap = JSON.stringify(noVer);
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(
+        target,
+        noVer,
+        { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: NOW },
+      ),
+      (err) => err && err.code === 'BOARD_INVARIANT_VIOLATION',
+    );
+    assert.equal(JSON.stringify(noVer), noVerSnap);
+    assert.equal(noVer.revision, 0);
+    assert.equal(sha256Hex(fs.readFileSync(target)), savedNearHash);
+
+    // (b) Accepted ops survive reload & replay round-trip byte-for-byte
+    const init = makeValidBoard(0);
+    boardApi.persistBoardAtomic(target, init, { now: NOW });
+    const live = structuredClone(init);
+    const cmds = [
+      { op: 'claim', taskId: 'T-1', agentId: 'muse.h', now: '2026-12-28T00:00:00Z', leaseMinutes: 60 },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'in_progress', now: '2026-12-28T00:01:00Z' },
+      { op: 'transition', taskId: 'T-1', agentId: 'muse.h', status: 'review', handoff: HANDOFF, now: '2026-12-28T00:02:00Z' },
+      { op: 'confirmDone', taskId: 'T-1', agentId: 'mese.mrbit', now: '2026-12-28T00:03:00Z' },
+    ];
+    for (const cmd of cmds) {
+      const out = boardApi.executeAndPersistOperation(target, live, cmd);
+      assert.equal(out.ok, true);
+      assert.equal(out.noop, false);
+    }
+    assert.equal(live.revision, 4);
+    const reloaded = boardApi.loadPersistedBoard(target, Date.parse('2026-12-28T00:04:00Z'));
+    assert.deepEqual(reloaded, live);
+    assert.deepEqual(boardApi.validateBoard(reloaded, Date.parse('2026-12-28T00:04:00Z')), []);
+    assert.equal(boardApi.replayTaskHistory(reloaded.agents, reloaded.tasks[0], 'mese.mrbit').ok, true);
+    const replayed = boardApi.replayCommands(init, cmds);
+    assert.equal(
+      boardApi.serializeBoardCanonical(replayed, Date.parse('2026-12-28T00:04:00Z')),
+      boardApi.serializeBoardCanonical(reloaded, Date.parse('2026-12-28T00:04:00Z')),
+      'reloaded persisted board must match command replay byte-for-byte',
+    );
+
+    // (f) Simulated disk write failure in executeAndPersistOperation leaves in-memory state,
+    // revision, AND persisted file completely unchanged with zero temp-file litter.
+    const liveBeforeCrash = JSON.stringify(live);
+    const diskBytesBeforeCrash = fs.readFileSync(target);
+    const diskHashBeforeCrash = sha256Hex(diskBytesBeforeCrash);
+    const crashFs = {
+      ...fs,
+      writeSync: () => { throw new Error('SIMULATED_PERSIST_CRASH'); },
+    };
+    assert.throws(
+      () => boardApi.executeAndPersistOperation(
+        target,
+        live,
+        { op: 'claim', taskId: 'T-2', agentId: 'muse.sro', now: '2026-12-28T00:05:00Z', leaseMinutes: 60 },
+        { _fs: crashFs },
+      ),
+      /SIMULATED_PERSIST_CRASH/,
+    );
+    assert.equal(JSON.stringify(live), liveBeforeCrash, 'in-memory board untouched after persist crash');
+    assert.equal(live.revision, 4, 'revision untouched after persist crash');
+    assert.equal(sha256Hex(fs.readFileSync(target)), diskHashBeforeCrash, 'disk file untouched after persist crash');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter after persist crash');
+
+    // Also confirm CRLF input is parsed identically by strict intake while rejected as non-canonical on disk
+    const canonicalStr = boardApi.serializeBoardCanonical(reloaded, Date.parse('2026-12-28T00:04:00Z'));
+    const crlfStr = canonicalStr.replace(/\n/g, '\r\n');
+    assert.deepEqual(boardApi.parseBoardStrict(crlfStr, Date.parse('2026-12-28T00:04:00Z')), reloaded);
+    const crlfPath = path.join(tmp, 'crlf.json');
+    fs.writeFileSync(crlfPath, crlfStr, 'utf8');
+    assert.throws(
+      () => boardApi.loadPersistedBoard(crlfPath, Date.parse('2026-12-28T00:04:00Z')),
+      (err) => err && err.code === 'NON_CANONICAL_PERSISTED_BOARD',
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ROUND10-P1B P1-2: final serialized size gate allows exact 1,048,576 bytes, rejects 1,048,577 bytes without clobbering existing file, counts multibyte UTF-8 bytes, and accounts for trailing newline', () => {
+  const LIMIT = boardApi.MAX_PERSIST_BYTES;
+  assert.equal(LIMIT, 1048576);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-p1b-size-'));
+  try {
+    const target = path.join(tmp, 'board.json');
+
+    // (c) Exactly 1,048,576 bytes (ASCII, including formatting & trailing LF) succeeds
+    const { board: exactBoard, text: exactText } = makeBoardWithExactUtf8Bytes(LIMIT, 'a');
+    assert.equal(exactText.endsWith('\n'), true);
+    assert.equal(Buffer.byteLength(exactText, 'utf8'), LIMIT);
+
+    const serExact = boardApi.serializeBoardCanonical(exactBoard, NOW);
+    assert.equal(Buffer.byteLength(serExact, 'utf8'), LIMIT);
+    const metaExact = boardApi.persistBoardAtomic(target, exactBoard, { now: NOW });
+    assert.equal(metaExact.ok, true);
+    assert.equal(metaExact.bytes, LIMIT);
+    assert.equal(fs.statSync(target).size, LIMIT);
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json']);
+    const reloadedExact = boardApi.loadPersistedBoard(target, NOW);
+    assert.equal(Buffer.byteLength(boardApi.serializeBoardCanonical(reloadedExact, NOW), 'utf8'), LIMIT);
+
+    const baselineBytes = fs.readFileSync(target);
+    const baselineHash = sha256Hex(baselineBytes);
+
+    // (d) Exactly 1,048,577 bytes (1 byte over, including trailing LF off-by-one check) is rejected
+    // BEFORE any temp file or disk write, leaving the pre-existing file byte-for-byte identical.
+    const { board: overBoard, text: overText } = makeBoardWithExactUtf8Bytes(LIMIT + 1, 'a');
+    assert.equal(overText.endsWith('\n'), true);
+    assert.equal(overText.slice(0, -1).length, LIMIT, 'without trailing LF this payload would fit');
+    assert.equal(Buffer.byteLength(overText, 'utf8'), LIMIT + 1);
+
+    assert.throws(
+      () => boardApi.serializeBoardCanonical(overBoard, NOW),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+    const fsCalls = [];
+    const spyFs = {
+      ...fs,
+      openSync: (...args) => { fsCalls.push('openSync'); return fs.openSync(...args); },
+      writeSync: (...args) => { fsCalls.push('writeSync'); return fs.writeSync(...args); },
+      renameSync: (...args) => { fsCalls.push('renameSync'); return fs.renameSync(...args); },
+      unlinkSync: (...args) => { fsCalls.push('unlinkSync'); return fs.unlinkSync(...args); },
+    };
+    assert.throws(
+      () => boardApi.persistBoardAtomic(target, overBoard, { now: NOW, _fs: spyFs }),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+    assert.deepEqual(fsCalls, [], 'size gate must reject before opening/writing/renaming any temp file');
+    assert.equal(sha256Hex(fs.readFileSync(target)), baselineHash, 'existing file hash unchanged');
+    assert.equal(Buffer.compare(fs.readFileSync(target), baselineBytes), 0, 'existing file bytes identical');
+    assert.deepEqual(fs.readdirSync(tmp), ['board.json'], 'zero temp-file litter');
+
+    // In-memory executeOperation also rejects 1,048,577 bytes without mutation or revision bump
+    const opBoard = structuredClone(exactBoard);
+    const opBoardBefore = JSON.stringify(opBoard);
+    const opRevBefore = opBoard.revision;
+    assert.throws(
+      () => boardApi.claimTask(opBoard, 'T-1', 'muse.h', NOW, 60),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+    assert.equal(JSON.stringify(opBoard), opBoardBefore);
+    assert.equal(opBoard.revision, opRevBefore);
+
+    // (e) Multibyte UTF-8 characters (3-byte '€' / Vietnamese 'ệ' and 4-byte '🚀') are counted
+    // in UTF-8 bytes, never JS characters (.length).
+    for (const [label, padUnit] of [['3-byte euro', '€'], ['3-byte Vietnamese', 'ệ'], ['4-byte emoji', '🚀']]) {
+      const { board: mbExact, text: mbExactText } = makeBoardWithExactUtf8Bytes(LIMIT, padUnit);
+      assert.ok(mbExactText.length < LIMIT, `${label}: char length must be strictly below byte limit`);
+      assert.equal(Buffer.byteLength(mbExactText, 'utf8'), LIMIT);
+      const mbMeta = boardApi.persistBoardAtomic(target, mbExact, { now: NOW });
+      assert.equal(mbMeta.bytes, LIMIT, `${label}: exact-limit multibyte board succeeds`);
+      const mbHash = sha256Hex(fs.readFileSync(target));
+
+      const { board: mbOver, text: mbOverText } = makeBoardWithExactUtf8Bytes(LIMIT + 1, padUnit);
+      assert.ok(mbOverText.length < LIMIT, `${label}: over-limit char length still strictly below byte limit`);
+      assert.equal(Buffer.byteLength(mbOverText, 'utf8'), LIMIT + 1);
+      assert.throws(
+        () => boardApi.persistBoardAtomic(target, mbOver, { now: NOW }),
+        (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+        `${label}: 1-byte-over multibyte board must be rejected`,
+      );
+      assert.equal(sha256Hex(fs.readFileSync(target)), mbHash, `${label}: previous file hash preserved`);
+      assert.deepEqual(fs.readdirSync(tmp), ['board.json']);
+    }
+
+    // (d2) loadPersistedBoard rejects a 1,048,577-byte file on disk
+    fs.writeFileSync(target, overText, 'utf8');
+    assert.throws(
+      () => boardApi.loadPersistedBoard(target, NOW),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+
+    // CRLF byte-length check on strict JSON intake: CRLF expands LF lines and pushes boundary over cap
+    const crlfBoard = makeBoardWithExactUtf8Bytes(LIMIT, 'a').board;
+    const lfText = contract.canonicalJson(crlfBoard, 2) + '\n';
+    const crlfText = lfText.replace(/\n/g, '\r\n');
+    assert.ok(Buffer.byteLength(crlfText, 'utf8') > LIMIT);
+    assert.deepEqual(boardApi.parseBoardStrict(lfText, NOW), crlfBoard);
+    assert.throws(
+      () => boardApi.parseBoardStrict(crlfText, NOW),
+      (err) => err && err.code === 'MAX_SIZE_EXCEEDED',
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

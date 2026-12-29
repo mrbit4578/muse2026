@@ -24,6 +24,7 @@ const contract = require('./index.cjs');
 
 let tempCounter = 0;
 const FSYNC_UNSUPPORTED_CODES = new Set(['EINVAL', 'ENOTSUP', 'EBADF', 'EOPNOTSUPP']);
+const MAX_PERSIST_BYTES = contract.spec.JSON_LIMITS.maxBytes;
 
 function serializeBoardCanonical(board, now = Date.now(), options) {
   const opts = options || {};
@@ -55,7 +56,17 @@ function serializeBoardCanonical(board, now = Date.now(), options) {
   if (errors.length > 0) {
     throw new contract.ContractError('BOARD_INVARIANT_VIOLATION', 'contract', 'board', errors.join('; '));
   }
-  return contract.canonicalJson(candidate, 2) + '\n';
+  const canonicalText = contract.canonicalJson(candidate, 2) + '\n';
+  const byteLength = Buffer.byteLength(canonicalText, 'utf8');
+  if (byteLength > MAX_PERSIST_BYTES) {
+    throw new contract.ContractError(
+      'MAX_SIZE_EXCEEDED',
+      'persistence',
+      '$',
+      `serialized board exceeds maximum byte limit (${MAX_PERSIST_BYTES} bytes)`,
+    );
+  }
+  return canonicalText;
 }
 
 function writeFullBuffer(fsImpl, fd, buf) {
@@ -215,8 +226,49 @@ function loadPersistedBoard(filePath, now = Date.now(), options) {
   return parsed;
 }
 
+function executeAndPersistOperation(filePath, board, command, options) {
+  const opts = options || {};
+  const prepared = contract.prepareOperation(board, command, opts);
+  const strictOpts = {
+    ...opts,
+    requireVersion: opts.requireVersion !== false,
+    requireCanonicalScope: opts.requireCanonicalScope !== false,
+    requireRootHistory: opts.requireRootHistory !== false,
+  };
+  contract.validatePrepared(prepared, strictOpts);
+  if (prepared.committed === true) {
+    throw new contract.ContractError('STALE_BASE_REVISION', 'concurrency', 'board.revision', 'prepared operation was already committed');
+  }
+  const currentRevision = contract.getBoardRevision(board);
+  if (currentRevision !== prepared.baseRevision) {
+    throw new contract.ContractError(
+      'STALE_BASE_REVISION',
+      'concurrency',
+      'board.revision',
+      `stale base revision: expected ${prepared.baseRevision}, got ${currentRevision}`,
+    );
+  }
+  const persistOpts = { ...strictOpts, now: prepared.nowMs };
+  let persistMeta = null;
+  if (prepared.noop) {
+    serializeBoardCanonical(prepared.candidateBoard, prepared.nowMs, persistOpts);
+  } else {
+    persistMeta = persistBoardAtomic(filePath, prepared.candidateBoard, persistOpts);
+  }
+  const result = contract.commitPrepared(board, prepared);
+  return {
+    ok: true,
+    noop: prepared.noop,
+    result,
+    revision: contract.getBoardRevision(board),
+    persisted: persistMeta,
+  };
+}
+
 module.exports = {
+  MAX_PERSIST_BYTES,
   serializeBoardCanonical,
   persistBoardAtomic,
   loadPersistedBoard,
+  executeAndPersistOperation,
 };

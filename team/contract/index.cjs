@@ -14,6 +14,7 @@ const spec = require('./spec.cjs');
 const {
   ContractError,
   hasLoneSurrogate,
+  utf8ByteLength,
   defineOwnField,
   parseJsonStrict,
   canonicalJson,
@@ -632,11 +633,14 @@ function prepareOperation(board, command, options) {
   throw new ContractError('UNKNOWN_OPERATION', 'contract', 'command.op', 'unsupported operation');
 }
 
+let replayDepth = 0;
+
 /**
  * Step 2 of Atomic Pipeline: validatePrepared (verifies post-state invariants
  * on the candidate copy before any mutation of caller state).
  */
 function validatePrepared(prepared, options) {
+  const opts = options || {};
   if (!isPlainObject(prepared) || typeof prepared.op !== 'string') {
     throw new ContractError('INVALID_PREPARED_STATE', 'contract', 'prepared', 'invalid prepared operation envelope');
   }
@@ -710,6 +714,51 @@ function validatePrepared(prepared, options) {
       if (clash) {
         throw new ContractError('POST_STATE_SCOPE_CONFLICT', 'contract', 'task.scope', 'scope conflict in post-state');
       }
+    }
+  }
+
+  // P1-1: Every accepted operation must leave the complete aggregate candidate
+  // board canonically serializable, within the exact UTF-8 byte persistence cap,
+  // strictly reloadable, structurally valid, and history-replayable before any
+  // mutation or revision increment occurs.
+  if (replayDepth === 0) {
+    const canonicalText = canonicalJson(prepared.candidateBoard, 2) + '\n';
+    const byteLength = utf8ByteLength(canonicalText);
+    if (byteLength < 0) {
+      throw new ContractError('INVALID_SURROGATE_ENCODING', 'strict_json', '$', 'Cannot serialize unpaired UTF-16 surrogate');
+    }
+    if (byteLength > spec.JSON_LIMITS.maxBytes) {
+      throw new ContractError(
+        'MAX_SIZE_EXCEEDED',
+        'persistence',
+        '$',
+        `serialized board exceeds maximum byte limit (${spec.JSON_LIMITS.maxBytes} bytes)`,
+      );
+    }
+    const reloaded = parseJsonStrict(canonicalText, {
+      maxBytes: spec.JSON_LIMITS.maxBytes,
+      maxDepth: spec.JSON_LIMITS.maxDepth,
+    });
+    requireExactlyOneLead(reloaded.agents, 'board.agents');
+    const requireCanonicalScope = Boolean(opts.requireCanonicalScope);
+    const boardStruct = compiled.validateBoardStruct(reloaded, { requireCanonicalScope });
+    if (!boardStruct.ok) {
+      throw new ContractError(
+        boardStruct.code,
+        'contract',
+        boardStruct.field,
+        `post-state board failed compiled contract at ${boardStruct.field}`,
+      );
+    }
+    const validateNowMs = validNow(prepared.nowMs) ? prepared.nowMs : Date.now();
+    const boardErrors = validateBoard(reloaded, validateNowMs, {
+      requireVersion: Boolean(opts.requireVersion),
+      requireCanonicalScope,
+      requireRootHistory: opts.requireRootHistory !== false,
+      allowActiveScopeConflicts: true,
+    });
+    if (boardErrors.length > 0) {
+      throw new ContractError('BOARD_INVARIANT_VIOLATION', 'contract', 'board', boardErrors.join('; '));
     }
   }
 
@@ -882,6 +931,7 @@ function replayTaskHistory(agents, task, leadId, options) {
       prevAt = atMs;
 
       const simTask = simBoard.tasks[0];
+      replayDepth += 1;
       try {
         if (h.event === 'claim' || h.event === 'claimed') {
           executeOperation(
@@ -955,6 +1005,8 @@ function replayTaskHistory(agents, task, leadId, options) {
         }
       } catch (err) {
         return { ok: false, code: err && err.code ? err.code : 'REPLAY_STEP_FAILED', message: err && err.message ? err.message : 'history replay failed' };
+      } finally {
+        replayDepth -= 1;
       }
     }
 

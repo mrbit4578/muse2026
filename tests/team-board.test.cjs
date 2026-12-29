@@ -238,14 +238,34 @@ test('SCOPE: ./ segments, [ ] wildcards, and prefix boundary', () => {
 
 test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () => {
   const c = board();
-  c.tasks[0] = { ...c.tasks[0], status: 'review', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString(), handoff: HANDOFF };
+  c.tasks[0] = {
+    ...c.tasks[0],
+    status: 'review',
+    owner: 'muse.h',
+    leaseUntil: new Date(NOW - 1000).toISOString(),
+    handoff: HANDOFF,
+    history: [
+      { at: new Date(NOW - 180000).toISOString(), by: 'muse.h', event: 'claim' },
+      { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'in_progress' },
+      { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
+    ],
+  };
   assert.throws(() => claimTask(c, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*awaiting lead/);
   assert.equal(c.tasks[0].owner, 'muse.h');
   confirmDone(c, 'T1', 'mese.mrbit', NOW + 86400000);
   assert.equal(c.tasks[0].status, 'done');
 
   const d = board();
-  d.tasks[0] = { ...d.tasks[0], status: 'blocked', owner: 'muse.h', leaseUntil: new Date(NOW - 1000).toISOString() };
+  d.tasks[0] = {
+    ...d.tasks[0],
+    status: 'blocked',
+    owner: 'muse.h',
+    leaseUntil: new Date(NOW - 1000).toISOString(),
+    history: [
+      { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'claim' },
+      { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'blocked' },
+    ],
+  };
   assert.throws(() => claimTask(d, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*blocked/);
   assert.equal(d.tasks[0].owner, 'muse.h');
   transition(d, 'T1', 'muse.h', 'ready', null, NOW);
@@ -284,8 +304,26 @@ test('BLOCKER Gemini: review scope stays reserved, rework cannot collide', () =>
 test('BLOCKER Gemini: pre-existing scope conflict does not deadlock ready claim', () => {
   const b = board();
   const live = new Date(NOW + 3600000).toISOString();
-  b.tasks[0] = { ...b.tasks[0], status: 'in_progress', owner: 'muse.h', leaseUntil: live };
-  b.tasks[1] = { ...b.tasks[1], status: 'in_progress', owner: 'muse.sro', leaseUntil: live };
+  b.tasks[0] = {
+    ...b.tasks[0],
+    status: 'in_progress',
+    owner: 'muse.h',
+    leaseUntil: live,
+    history: [
+      { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'claim' },
+      { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'in_progress' },
+    ],
+  };
+  b.tasks[1] = {
+    ...b.tasks[1],
+    status: 'in_progress',
+    owner: 'muse.sro',
+    leaseUntil: live,
+    history: [
+      { at: new Date(NOW - 120000).toISOString(), by: 'muse.sro', event: 'claim' },
+      { at: new Date(NOW - 60000).toISOString(), by: 'muse.sro', event: 'in_progress' },
+    ],
+  };
   assert.match(validateBoard(b, NOW).join(), /scope conflict: T1 vs T2/);
   claimTask(b, 'T3', 'muse.h', NOW);
   assert.equal(b.tasks[2].owner, 'muse.h');
