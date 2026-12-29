@@ -24,7 +24,7 @@ const KEYS_boardAgent = new Set(["id","role"]);
 const KEYS_handoff = new Set(["summary","evidence","nextStep","by","at"]);
 const KEYS_historyEvent = new Set(["at","by","event","previousOwner"]);
 const KEYS_boardTask = new Set(["id","title","status","scope","owner","project","acceptance","history","claimedAt","leaseUntil","handoff","confirmedBy","confirmedAt","selfConfirmed"]);
-const KEYS_board = new Set(["version","agents","tasks"]);
+const KEYS_board = new Set(["version","revision","agents","tasks"]);
 const KEYS_registryAgent = new Set(["id","role","channel","focus","active"]);
 const KEYS_registryProject = new Set(["id","name","owner","repo"]);
 const KEYS_registryRules = new Set(["branchPattern","leaseMinutes","noClaimNoWork","productionNeedsOwnerApproval","secretsInRepo"]);
@@ -292,6 +292,11 @@ function validate_board(value, basePath, opts) {
     const v_version = value["version"];
     if (typeof v_version !== 'number' || !Number.isInteger(v_version)) return fail('WRONG_TYPE', "board.version");
     if (v_version !== 1) return fail('CONST_MISMATCH', "board.version");
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "revision") && value["revision"] !== undefined) {
+    const v_revision = value["revision"];
+    if (typeof v_revision !== 'number' || !Number.isInteger(v_revision)) return fail('WRONG_TYPE', "board.revision");
+    if (v_revision < 0) return fail('BELOW_MINIMUM', "board.revision");
   }
   if (Object.prototype.hasOwnProperty.call(value, "agents") && value["agents"] !== undefined) {
     const v_agents = value["agents"];

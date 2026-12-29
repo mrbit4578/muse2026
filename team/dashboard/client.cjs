@@ -79,6 +79,12 @@ async function readResponseStrictJson(res) {
 }
 
 function renderBoard(board, mode) {
+  try {
+    contract.requireExactlyOneLead(board && board.agents, 'board.agents');
+  } catch (_err) {
+    showError('Invalid board rejected (exactly one team_lead required). Previous data kept.');
+    return false;
+  }
   sourceMode = mode;
   currentBoard = board;
   const nowMs = Date.now();

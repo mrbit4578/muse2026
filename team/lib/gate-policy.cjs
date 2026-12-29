@@ -208,6 +208,7 @@ const BASELINE = Object.freeze({
     'team/contract/secret-scan.cjs',
     'team/contract/compiled-validators.gen.cjs',
     'team/contract/index.cjs',
+    'team/contract/persist.cjs',
     'team/codegen/generate.cjs',
     'team/codegen/build-dashboard.cjs',
     'team/dashboard/template.html',
@@ -229,6 +230,7 @@ const BASELINE = Object.freeze({
     'tests/team-live-validate.test.cjs',
     'tests/team-secret-scan.test.cjs',
     'tests/team-gate.test.cjs',
+    'tests/team-p1-regressions.test.cjs',
   ]),
   tests: Object.freeze([
     'tests/team-board.test.cjs',
@@ -237,6 +239,7 @@ const BASELINE = Object.freeze({
     'tests/team-live-validate.test.cjs',
     'tests/team-secret-scan.test.cjs',
     'tests/team-gate.test.cjs',
+    'tests/team-p1-regressions.test.cjs',
   ]),
   dashboard: Object.freeze([
     'team/dashboard-required.json',
@@ -254,6 +257,7 @@ const REQUIRED_TEST_MARKERS = Object.freeze({
   'tests/team-live-validate.test.cjs': Object.freeze(['parseLivePairStrict', 'validateLivePair']),
   'tests/team-secret-scan.test.cjs': Object.freeze(['scanRawContentDetailed', 'scanJsonValue', 'workflowOk']),
   'tests/team-gate.test.cjs': Object.freeze(['run-harness.cjs', 'verify-events.cjs', 'tapOutputOk']),
+  'tests/team-p1-regressions.test.cjs': Object.freeze(['Module._load', 'persistBoardAtomic', 'STALE_BASE_REVISION', 'classifyTapOutcome']),
   'tests/team-dashboard.test.cjs': Object.freeze(['bootDashboard', 'buildDashboardBundleString']),
   'tests/team-dashboard-required.test.cjs': Object.freeze(['EXPECTED', 'dashboard-required.json']),
 });

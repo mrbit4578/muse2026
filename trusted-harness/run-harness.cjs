@@ -1,16 +1,19 @@
 'use strict';
 /**
- * Independent Authoritative Out-of-Tree Trusted Harness (Requirement 7 / I1–I7).
+ * Independent Authoritative Out-of-Tree Trusted Harness (P1-1 / Requirement 7 / I1–I7).
  *
  * Security invariants enforced by this runner:
  *  1. Must run from a TRUSTED_ROOT directory outside `candidateDir`.
- *  2. Hard-blocks Node's `Module._load` from ever importing any module inside
- *     `candidateDir` into this verdict process (zero candidate influence).
+ *  2. Hard-blocks Node's `Module._load` AND `Module.prototype.require` from
+ *     ever importing any module inside `candidateDir` into this verdict process,
+ *     and locks both properties non-writable/non-configurable.
  *  3. Reads candidate artifacts as untrusted bytes (`fs.readFileSync`) or spawns
- *     isolated child processes (`candidate-worker.cjs`, `node --test`) and
- *     validates all outputs against TRUSTED_ROOT's contract, golden corpus,
- *     and property oracle.
- *  4. Emits strict-JSON, schema-validated NDJSON events (`check_result` +
+ *     isolated child processes (`candidate-worker.cjs`, `node --test`).
+ *  4. Executes the property oracle (`team/oracle/property-oracle.cjs`) STRICTLY
+ *     inside this trusted parent process over plain, strict-JSON, schema-checked,
+ *     size/depth-bounded, seq+nonce-framed data-only IPC. Never passes
+ *     `trustedOraclePath` or any trusted path to the candidate child.
+ *  5. Emits strict-JSON, schema-validated NDJSON events (`check_result` +
  *     `run_summary`) verified independently by `verify-events.cjs`.
  */
 
@@ -18,10 +21,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const Module = require('node:module');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 
 const TRUSTED_ROOT = path.resolve(__dirname, '..');
+const IPC_MAX_BYTES = 1048576;
+const IPC_MAX_DEPTH = 32;
+const IPC_ALLOWED_ENVELOPE_KEYS = new Set(['seq', 'nonce', 'ok', 'result', 'error']);
+const IPC_ALLOWED_ERROR_KEYS = new Set(['code', 'message']);
 
 function parseArgs(argv) {
   const out = {
@@ -43,13 +50,17 @@ function parseArgs(argv) {
   return out;
 }
 
+let importBlockInstalled = false;
 function installCandidateImportBlock(candidateRoot) {
   const normCand = path.resolve(candidateRoot);
   if (TRUSTED_ROOT === normCand || TRUSTED_ROOT.startsWith(normCand + path.sep)) {
     throw new Error('Trusted harness must run from an isolated directory outside candidateRoot');
   }
+  if (importBlockInstalled) return;
   const origLoad = Module._load;
-  Module._load = function guardedLoad(request, parent, isMain) {
+  const origRequire = Module.prototype.require;
+
+  function assertNotCandidate(request, parent, isMain) {
     let resolved = null;
     try {
       resolved = Module._resolveFilename(request, parent, isMain);
@@ -62,8 +73,31 @@ function installCandidateImportBlock(candidateRoot) {
         throw new Error('SECURITY_VIOLATION: trusted harness blocked import from candidate tree');
       }
     }
+  }
+
+  const guardedLoad = function guardedLoad(request, parent, isMain) {
+    assertNotCandidate(request, parent, isMain);
     return origLoad.apply(this, arguments);
   };
+
+  const guardedRequire = function guardedRequire(request) {
+    assertNotCandidate(request, this, false);
+    return origRequire.apply(this, arguments);
+  };
+
+  Object.defineProperty(Module, '_load', {
+    value: guardedLoad,
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  });
+  Object.defineProperty(Module.prototype, 'require', {
+    value: guardedRequire,
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  });
+  importBlockInstalled = true;
 }
 
 // Load trusted modules ONLY from TRUSTED_ROOT
@@ -71,10 +105,189 @@ const trustedContract = require(path.join(TRUSTED_ROOT, 'team', 'contract', 'ind
 const trustedPolicy = require(path.join(TRUSTED_ROOT, 'team', 'lib', 'gate-policy.cjs'));
 const trustedCodegen = require(path.join(TRUSTED_ROOT, 'team', 'codegen', 'generate.cjs'));
 const trustedDashBuild = require(path.join(TRUSTED_ROOT, 'team', 'codegen', 'build-dashboard.cjs'));
+const trustedOracle = require(path.join(TRUSTED_ROOT, 'team', 'oracle', 'property-oracle.cjs'));
 const trustedGoldenRaw = fs.readFileSync(path.join(TRUSTED_ROOT, 'team', 'golden', 'corpus.json'));
 const trustedGolden = trustedContract.parseJsonStrict(trustedGoldenRaw);
-const trustedOraclePath = path.join(TRUSTED_ROOT, 'team', 'oracle', 'property-oracle.cjs');
 const workerScriptPath = path.join(TRUSTED_ROOT, 'trusted-harness', 'candidate-worker.cjs');
+
+function isPlainObj(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function validateIpcEnvelope(rawLine, expectedSeq, expectedNonce) {
+  if (typeof rawLine !== 'string' || !rawLine.length) {
+    throw new Error('IPC_EMPTY_RESPONSE');
+  }
+  if (Buffer.byteLength(rawLine, 'utf8') > IPC_MAX_BYTES) {
+    throw new Error('IPC_MAX_BYTES_EXCEEDED');
+  }
+  const env = trustedContract.parseJsonStrict(rawLine, {
+    maxBytes: IPC_MAX_BYTES,
+    maxDepth: IPC_MAX_DEPTH,
+  });
+  if (!isPlainObj(env)) {
+    throw new Error('IPC_EXPECTED_OBJECT');
+  }
+  for (const k of Object.getOwnPropertyNames(env)) {
+    if (!IPC_ALLOWED_ENVELOPE_KEYS.has(k)) {
+      throw new Error('IPC_UNKNOWN_FIELD');
+    }
+  }
+  if (env.seq !== expectedSeq || env.nonce !== expectedNonce) {
+    throw new Error('IPC_FRAME_MISMATCH');
+  }
+  if (typeof env.ok !== 'boolean') {
+    throw new Error('IPC_INVALID_OK_FLAG');
+  }
+  if (env.ok) {
+    if (!Object.prototype.hasOwnProperty.call(env, 'result') || !isPlainObj(env.result)) {
+      throw new Error('IPC_MISSING_RESULT');
+    }
+    if (Object.prototype.hasOwnProperty.call(env, 'error')) {
+      throw new Error('IPC_UNEXPECTED_ERROR_FIELD');
+    }
+    return env.result;
+  }
+  if (!isPlainObj(env.error)) {
+    throw new Error('IPC_INVALID_ERROR_OBJECT');
+  }
+  for (const ek of Object.getOwnPropertyNames(env.error)) {
+    if (!IPC_ALLOWED_ERROR_KEYS.has(ek)) {
+      throw new Error('IPC_UNKNOWN_ERROR_FIELD');
+    }
+  }
+  if (typeof env.error.code !== 'string' || typeof env.error.message !== 'string') {
+    throw new Error('IPC_INVALID_ERROR_FIELDS');
+  }
+  if (trustedContract.scanText(env.error.code) || trustedContract.scanText(env.error.message)) {
+    throw new Error('IPC_SECRET_IN_ERROR');
+  }
+  throw new Error('IPC_WORKER_REJECTED');
+}
+
+function createIpcWorkerClient(candidateRoot, extraEnv) {
+  const child = spawn(
+    process.execPath,
+    [workerScriptPath, '--ipc', '--candidate', path.resolve(candidateRoot)],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...(extraEnv || {}) },
+    },
+  );
+
+  let nextSeq = 0;
+  let closed = false;
+  let buffered = '';
+  let pending = null;
+  let protocolError = null;
+  let stderrBytes = 0;
+
+  function failAll(err) {
+    if (!protocolError) protocolError = err;
+    if (pending) {
+      const p = pending;
+      pending = null;
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    if (!closed) {
+      closed = true;
+      try { child.kill('SIGKILL'); } catch (_) { /* already exited */ }
+    }
+  }
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    if (protocolError) return;
+    buffered += chunk;
+    if (Buffer.byteLength(buffered, 'utf8') > IPC_MAX_BYTES + 64) {
+      failAll(new Error('IPC_MAX_BYTES_EXCEEDED'));
+      return;
+    }
+    for (;;) {
+      const nl = buffered.indexOf('\n');
+      if (nl === -1) break;
+      const line = buffered.slice(0, nl).replace(/\r$/, '');
+      buffered = buffered.slice(nl + 1);
+      if (!pending) {
+        // Unexpected unsolicited stdout line (forged/spoofed output) -> fail closed
+        failAll(new Error('IPC_UNSOLICITED_OUTPUT'));
+        return;
+      }
+      const p = pending;
+      pending = null;
+      clearTimeout(p.timer);
+      try {
+        const result = validateIpcEnvelope(line, p.seq, p.nonce);
+        p.resolve(result);
+      } catch (err) {
+        failAll(err);
+        return;
+      }
+    }
+  });
+
+  child.stderr.on('data', (chunk) => {
+    stderrBytes += chunk.length;
+    if (stderrBytes > 65536) {
+      failAll(new Error('IPC_STDERR_FLOOD'));
+    }
+  });
+
+  child.on('error', () => failAll(new Error('IPC_SPAWN_ERROR')));
+  child.on('close', (code) => {
+    closed = true;
+    if (pending) {
+      const err = protocolError || new Error(code === 0 ? 'IPC_PREMATURE_EOF' : 'IPC_WORKER_EXIT');
+      const p = pending;
+      pending = null;
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+  });
+
+  function call(action, payload, timeoutMs = 15000) {
+    if (protocolError) return Promise.reject(protocolError);
+    if (closed) return Promise.reject(new Error('IPC_CLOSED'));
+    if (pending) return Promise.reject(new Error('IPC_CONCURRENT_CALL'));
+    nextSeq += 1;
+    const seq = nextSeq;
+    const nonce = crypto.randomBytes(12).toString('hex');
+    const reqObj = { seq, nonce, action, ...(payload || {}) };
+    const reqLine = trustedContract.canonicalJson(reqObj) + '\n';
+    if (Buffer.byteLength(reqLine, 'utf8') > IPC_MAX_BYTES) {
+      return Promise.reject(new Error('IPC_REQUEST_TOO_LARGE'));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        failAll(new Error('IPC_TIMEOUT'));
+      }, timeoutMs);
+      pending = { seq, nonce, resolve, reject, timer };
+      try {
+        child.stdin.write(reqLine);
+      } catch (_) {
+        failAll(new Error('IPC_WRITE_ERROR'));
+      }
+    });
+  }
+
+  async function close() {
+    if (!closed && !protocolError && !pending) {
+      try {
+        await call('shutdown', {}, 3000);
+      } catch (_) {
+        // ignore shutdown race
+      }
+    }
+    if (!closed) {
+      closed = true;
+      try { child.stdin.end(); } catch (_) { /* ignore */ }
+      try { child.kill('SIGKILL'); } catch (_) { /* ignore */ }
+    }
+  }
+
+  return { call, close };
+}
 
 function isRegularNonEmptyFile(root, rel) {
   try {
@@ -112,22 +325,35 @@ function testFileHasActiveTests(filePath, rel) {
 }
 
 function runWorker(candidateRoot, payload, extraEnv) {
+  const inputStr = trustedContract.canonicalJson(payload);
+  if (Buffer.byteLength(inputStr, 'utf8') > IPC_MAX_BYTES) {
+    throw new Error('IPC_REQUEST_TOO_LARGE');
+  }
   const res = spawnSync(
     process.execPath,
     [workerScriptPath, '--candidate', candidateRoot],
     {
-      input: JSON.stringify(payload),
+      input: inputStr,
       encoding: 'utf8',
       timeout: 30000,
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: IPC_MAX_BYTES,
       env: { ...process.env, ...(extraEnv || {}) },
     },
   );
   if (res.error || res.status !== 0) {
     throw new Error('CANDIDATE_WORKER_EXIT_FAILURE');
   }
-  const parsed = trustedContract.parseJsonStrict(res.stdout || '');
-  return { parsed, stdout: res.stdout || '', stderr: res.stderr || '' };
+  const envelope = trustedContract.parseJsonStrict(res.stdout || '', {
+    maxBytes: IPC_MAX_BYTES,
+    maxDepth: IPC_MAX_DEPTH,
+  });
+  if (!isPlainObj(envelope) || envelope.ok !== true || !isPlainObj(envelope.result)) {
+    throw new Error('IPC_MALFORMED_SINGLE_SHOT_RESPONSE');
+  }
+  for (const k of Object.getOwnPropertyNames(envelope)) {
+    if (k !== 'ok' && k !== 'result') throw new Error('IPC_UNKNOWN_FIELD');
+  }
+  return { parsed: envelope.result, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
 
 function collectCandidateFilesForScan(candidateRoot) {
@@ -179,15 +405,15 @@ function collectCandidateFilesForScan(candidateRoot) {
   return files;
 }
 
-function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
+async function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
   const events = [];
   let seq = 0;
 
-  function record(checkId, invariantId, evidenceRefs, fn) {
+  async function record(checkId, invariantId, evidenceRefs, fn) {
     let verdict = 'pass';
     let reasonCode = 'OK';
     try {
-      fn();
+      await fn();
     } catch (err) {
       verdict = 'fail';
       const rawCode = err && typeof err.code === 'string' && /^[A-Z0-9_]+$/.test(err.code)
@@ -208,13 +434,12 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
       evidenceRefs,
       reasonCode,
     };
-    // Self-validate every emitted event against strict JSON + compiled schema
     trustedContract.parseHarnessEventStrict(trustedContract.canonicalJson(ev));
     events.push(ev);
   }
 
   // 1. CHK-I7-POLICY-MANIFEST
-  record(
+  await record(
     'CHK-I7-POLICY-MANIFEST',
     'I7',
     ['team/required-files.json', '.github/workflows/team-ci.yml', '.github/CODEOWNERS', 'package.json'],
@@ -260,7 +485,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
   );
 
   // 2. CHK-I5-CODEGEN-SYNC
-  record(
+  await record(
     'CHK-I5-CODEGEN-SYNC',
     'I5',
     [
@@ -278,7 +503,6 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
           throw new Error('CODEGEN_SCHEMA_DRIFT');
         }
       }
-      // Also run candidate's own codegen --check in an isolated child process
       const child = spawnSync(
         process.execPath,
         [path.join(candidateRoot, 'team/codegen/generate.cjs'), '--check', '--schemas-only'],
@@ -291,7 +515,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
   );
 
   // 3. CHK-I7-BUNDLE-DETERMINISM
-  record(
+  await record(
     'CHK-I7-BUNDLE-DETERMINISM',
     'I7',
     ['public/team.html', 'dist/team.html', 'team/codegen/build-dashboard.cjs'],
@@ -311,7 +535,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
   );
 
   // 4. CHK-I6-SECRET-SCAN
-  record(
+  await record(
     'CHK-I6-SECRET-SCAN',
     'I6',
     ['team/contract/secret-scan.cjs', 'team/board.json', 'public/team.html'],
@@ -329,7 +553,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
   );
 
   // 5. CHK-I1-LIVE-BOARD-REGISTRY
-  record(
+  await record(
     'CHK-I1-LIVE-BOARD-REGISTRY',
     'I1',
     ['team/board.json', 'team/registry.json', 'team/board.example.json', 'team/registry.example.json'],
@@ -347,7 +571,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
 
   if (mode === 'full') {
     // 6. CHK-I2-SCOPE-ISOLATION
-    record(
+    await record(
       'CHK-I2-SCOPE-ISOLATION',
       'I2',
       ['team/contract/primitives.cjs', 'team/lib/board.cjs'],
@@ -393,7 +617,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
     );
 
     // 7. CHK-I3-LEASE-RFC3339
-    record(
+    await record(
       'CHK-I3-LEASE-RFC3339',
       'I3',
       ['team/contract/primitives.cjs', 'team/contract/index.cjs'],
@@ -429,7 +653,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
     );
 
     // 8. CHK-I4-STATE-REPLAY-ATOMICITY
-    record(
+    await record(
       'CHK-I4-STATE-REPLAY-ATOMICITY',
       'I4',
       ['team/golden/corpus.json', 'team/contract/index.cjs'],
@@ -475,7 +699,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
     );
 
     // 9. CHK-I5-STRICT-JSON
-    record(
+    await record(
       'CHK-I5-STRICT-JSON',
       'I5',
       ['team/golden/corpus.json', 'team/contract/strict-json.cjs'],
@@ -501,7 +725,7 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
     );
 
     // 10. CHK-I6-CANARY-NONLEAK
-    record(
+    await record(
       'CHK-I6-CANARY-NONLEAK',
       'I6',
       ['team/contract/secret-scan.cjs', 'public/team.html', 'team/golden/corpus.json'],
@@ -527,7 +751,6 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
         if (combinedStreams.includes(canaryFull) || combinedStreams.includes(randHex) || combinedStreams.includes(canaryShort)) {
           throw new Error('CANARY_VALUE_EXPOSED');
         }
-        // Verify dashboard golden cases
         for (let i = 0; i < trustedGolden.dashboard_cases.length; i += 1) {
           const exp = trustedGolden.dashboard_cases[i];
           const obs = parsed.dashCorpus[i] && parsed.dashCorpus[i].obs;
@@ -551,26 +774,40 @@ function executeHarnessChecks(candidateRoot, mode, headSha, harnessSource) {
       },
     );
 
-    // 11. CHK-I7-CANDIDATE-PROPERTY-ORACLE
-    record(
+    // 11. CHK-I7-CANDIDATE-PROPERTY-ORACLE (P1-1: Trusted-parent oracle over strict data-only IPC)
+    await record(
       'CHK-I7-CANDIDATE-PROPERTY-ORACLE',
       'I7',
-      ['team/oracle/property-oracle.cjs', 'team/contract/index.cjs'],
-      () => {
-        const { parsed } = runWorker(candidateRoot, {
-          action: 'probe_property_suite',
-          trustedOraclePath,
-          seeds: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012],
-          stepsPerSeed: 30,
-        });
-        if (!parsed.summary || parsed.summary.ok !== true || parsed.summary.totalCommandsChecked < 300) {
-          throw new Error('CANDIDATE_PROPERTY_ORACLE_FAILED');
+      ['team/oracle/property-oracle.cjs', 'team/contract/index.cjs', 'trusted-harness/candidate-worker.cjs'],
+      async () => {
+        const ipc = createIpcWorkerClient(candidateRoot);
+        try {
+          const adapter = {
+            executeOperation: async (board, command) => ipc.call('oracle_execute_op', { board, command }),
+            validateBoard: async (board, now) => (await ipc.call('oracle_validate_board', { board, now })).errors,
+            replayCommands: async (initialBoard, commands) => ipc.call('oracle_replay_commands', { initialBoard, commands }),
+            parseJsonStrict: async (raw, options) => (await ipc.call('oracle_parse_json_strict', { raw, options })).accepted,
+            scanText: async (text) => (await ipc.call('oracle_scan_text', { text })).detected,
+            scanJsonValue: async (value) => (await ipc.call('oracle_scan_json_value', { value })).detected,
+            parseBoardStrict: async (raw, now) => ipc.call('oracle_parse_board_strict', { raw, now }),
+            claimTask: async (board, taskId, agentId, now) => ipc.call('oracle_claim_task', { board, taskId, agentId, now }),
+          };
+          const summary = await trustedOracle.runPropertySuiteWithAdapter(adapter, {
+            seeds: trustedOracle.DEFAULT_SEEDS,
+            stepsPerSeed: 30,
+            rootDir: candidateRoot,
+          });
+          if (!summary || summary.ok !== true || summary.totalCommandsChecked < 300) {
+            throw new Error('CANDIDATE_PROPERTY_ORACLE_FAILED');
+          }
+        } finally {
+          await ipc.close();
         }
       },
     );
 
     // 12. CHK-I7-SUITE-TAP
-    record(
+    await record(
       'CHK-I7-SUITE-TAP',
       'I7',
       [...trustedPolicy.BASELINE.tests, 'tests/team-dashboard.test.cjs', 'tests/team-dashboard-required.test.cjs'],
@@ -650,40 +887,46 @@ function resolveHeadSha(candidateRoot, explicitSha) {
   return out.toLowerCase();
 }
 
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.mode !== 'preflight' && opts.mode !== 'full') {
+    throw new Error('INVALID_HARNESS_MODE');
+  }
+  if (!opts.candidate) throw new Error('MISSING_CANDIDATE_PATH');
+  if (opts.harnessSource !== 'trusted_base_ref' && opts.harnessSource !== 'trusted_out_of_tree') {
+    throw new Error('INVALID_HARNESS_SOURCE');
+  }
+  const candidateRoot = path.resolve(opts.candidate);
+  installCandidateImportBlock(candidateRoot);
+  const headSha = resolveHeadSha(candidateRoot, opts.headSha);
+  const { ok, events } = await executeHarnessChecks(candidateRoot, opts.mode, headSha, opts.harnessSource);
+  const ndjson = events.map((e) => trustedContract.canonicalJson(e)).join('\n') + '\n';
+  if (opts.events && opts.events !== '-') {
+    fs.mkdirSync(path.dirname(path.resolve(opts.events)), { recursive: true });
+    fs.writeFileSync(path.resolve(opts.events), ndjson, 'utf8');
+  } else {
+    process.stdout.write(ndjson);
+  }
+  if (!ok) process.exitCode = 1;
+}
+
 if (require.main === module) {
-  try {
-    const opts = parseArgs(process.argv.slice(2));
-    if (opts.mode !== 'preflight' && opts.mode !== 'full') {
-      throw new Error('INVALID_HARNESS_MODE');
-    }
-    if (!opts.candidate) throw new Error('MISSING_CANDIDATE_PATH');
-    if (opts.harnessSource !== 'trusted_base_ref' && opts.harnessSource !== 'trusted_out_of_tree') {
-      throw new Error('INVALID_HARNESS_SOURCE');
-    }
-    const candidateRoot = path.resolve(opts.candidate);
-    installCandidateImportBlock(candidateRoot);
-    const headSha = resolveHeadSha(candidateRoot, opts.headSha);
-    const { ok, events } = executeHarnessChecks(candidateRoot, opts.mode, headSha, opts.harnessSource);
-    const ndjson = events.map((e) => trustedContract.canonicalJson(e)).join('\n') + '\n';
-    if (opts.events && opts.events !== '-') {
-      fs.mkdirSync(path.dirname(path.resolve(opts.events)), { recursive: true });
-      fs.writeFileSync(path.resolve(opts.events), ndjson, 'utf8');
-    } else {
-      process.stdout.write(ndjson);
-    }
-    if (!ok) process.exitCode = 1;
-  } catch (err) {
+  main().catch((err) => {
     const code = err && typeof err.message === 'string' && /^[A-Z0-9_: ]+$/.test(err.message)
       ? err.message
       : 'TRUSTED_HARNESS_FATAL';
     process.stderr.write(`Trusted harness failed: ${code}\n`);
     process.exitCode = 1;
-  }
+  });
 }
 
 module.exports = {
   TRUSTED_ROOT,
+  IPC_MAX_BYTES,
+  IPC_MAX_DEPTH,
   installCandidateImportBlock,
+  validateIpcEnvelope,
+  createIpcWorkerClient,
   testFileHasActiveTests,
   executeHarnessChecks,
 };

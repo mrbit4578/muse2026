@@ -7,6 +7,7 @@
  */
 
 const contract = require('../contract/index.cjs');
+const persist = require('../contract/persist.cjs');
 
 module.exports = {
   STATUSES: contract.STATUSES,
@@ -21,6 +22,8 @@ module.exports = {
   parseNow: contract.parseNow,
   leaseExpired: contract.leaseExpired,
   reservesScope: contract.reservesScope,
+  getBoardRevision: contract.getBoardRevision,
+  requireExactlyOneLead: contract.requireExactlyOneLead,
   validateBoard: contract.validateBoard,
   claimTask: contract.claimTask,
   heartbeat: contract.heartbeat,
@@ -34,4 +37,7 @@ module.exports = {
   replayTaskHistory: contract.replayTaskHistory,
   parseBoardStrict: contract.parseBoardStrict,
   parseJsonStrict: contract.parseJsonStrict,
+  serializeBoardCanonical: persist.serializeBoardCanonical,
+  persistBoardAtomic: persist.persistBoardAtomic,
+  loadPersistedBoard: persist.loadPersistedBoard,
 };

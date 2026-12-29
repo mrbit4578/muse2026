@@ -391,6 +391,7 @@ const ENTITY_SPECS = Object.freeze({
     required: Object.freeze(['agents', 'tasks']),
     fields: Object.freeze({
       version: Object.freeze({ type: 'integer', constVal: CONTRACT_VERSION }),
+      revision: Object.freeze({ type: 'integer', minimum: 0 }),
       agents: Object.freeze({ type: 'array', minItems: 1, itemsRef: 'boardAgent' }),
       tasks: Object.freeze({ type: 'array', itemsRef: 'boardTask' }),
     }),

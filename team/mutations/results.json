@@ -1,6 +1,9 @@
 {
+  "behavioralOnly": true,
   "contract": "ROUND10-SAFETY-CONTRACT",
   "equivalent": 0,
+  "invalid": 0,
+  "invalidIds": [],
   "killed": 40,
   "mutations": [
     {
@@ -14,6 +17,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: backlog -> ready is lead-only"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -28,6 +32,7 @@
         "tests/team-golden-property.test.cjs :: Golden corpus: board invariant cases match independently authored verdicts",
         "tests/team-golden-property.test.cjs :: Golden corpus: history & transition lifecycles satisfy live-vs-replay equivalence and atomicity"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -41,6 +46,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: blocker: done requires review + lead confirmation"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -54,6 +60,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: blocker: done requires review + lead confirmation"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -68,6 +75,7 @@
         "tests/team-board.test.cjs :: blocker: heartbeat cannot resurrect an expired lease",
         "tests/team-board.test.cjs :: LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -81,6 +89,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: BLOCKER Gemini: expired review/blocked cannot be hijacked by claim"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -95,6 +104,7 @@
         "tests/team-board.test.cjs :: NULL: malformed board/agents/tasks do not throw TypeError",
         "tests/team-board.test.cjs :: BLOCKER Gemini: scopeOverlap fails closed, NFC preserves distinct filenames while case/alias forms collide"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -110,6 +120,7 @@
         "tests/team-board.test.cjs :: SCOPE: ./ segments, [ ] wildcards, and prefix boundary",
         "tests/team-board.test.cjs :: BLOCKER Gemini: scopeOverlap fails closed, NFC preserves distinct filenames while case/alias forms collide"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -123,6 +134,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: BLOCKER Gemini: scopeOverlap fails closed, NFC preserves distinct filenames while case/alias forms collide"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -136,6 +148,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: BLOCKER Gemini: review scope stays reserved, rework cannot collide"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -150,6 +163,7 @@
         "tests/team-board.test.cjs :: blocker: scope canonicalisation makes equivalent paths collide",
         "tests/team-board.test.cjs :: SCOPE: ./ segments, [ ] wildcards, and prefix boundary"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -163,6 +177,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I4: prepareOperation -> validatePrepared -> commitPrepared atomicity & unvalidated commit guard"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -177,6 +192,7 @@
         "tests/team-golden-property.test.cjs :: Golden corpus: history & transition lifecycles satisfy live-vs-replay equivalence and atomicity",
         "tests/team-golden-property.test.cjs :: Deterministic Property Oracle: transition legality, replay equivalence, atomicity, strict JSON, canary non-leakage, and bundle determinism"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -191,6 +207,7 @@
         "tests/team-golden-property.test.cjs :: Golden corpus: history & transition lifecycles satisfy live-vs-replay equivalence and atomicity",
         "tests/team-golden-property.test.cjs :: Deterministic Property Oracle: transition legality, replay equivalence, atomicity, strict JSON, canary non-leakage, and bundle determinism"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -204,6 +221,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I4: prepareOperation -> validatePrepared -> commitPrepared atomicity & unvalidated commit guard"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -217,6 +235,7 @@
       "killedBy": [
         "tests/team-dashboard.test.cjs :: behavior: strict-JSON, closed-contract, replay, and canary-secret rejections preserve snapshot and never leak canaries"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -231,6 +250,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -245,6 +265,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -259,6 +280,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -273,6 +295,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -287,6 +310,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -298,8 +322,10 @@
       "id": "M22",
       "invariantId": "I5",
       "killedBy": [
-        "tests/team-contract-strict-json.test.cjs :: tests/team-contract-strict-json.test.cjs"
+        "tests/team-contract-strict-json.test.cjs :: I5 strict JSON fails closed on duplicate keys, trailing garbage, non-JSON tokens, surrogates, encodings, and limits",
+        "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -313,6 +339,7 @@
       "killedBy": [
         "tests/team-golden-property.test.cjs :: Golden corpus: board invariant cases match independently authored verdicts"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -327,6 +354,7 @@
         "tests/team-contract-strict-json.test.cjs :: I5 compiled closed-contract validators reject unknown fields and wrong types across all entities",
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -340,6 +368,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I3: strict RFC3339 parser and multi-timezone invariance"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -353,6 +382,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I3: strict RFC3339 parser and multi-timezone invariance"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -366,6 +396,7 @@
       "killedBy": [
         "tests/team-contract-strict-json.test.cjs :: I5 codegen produces zero diff and no runtime generic schema interpreter exists in contract enforcement"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -379,6 +410,7 @@
       "killedBy": [
         "tests/team-secret-scan.test.cjs :: shared secret scanner detects token shapes, numeric passwords, nested arrays, cookies, __proto__, and escapes"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -390,8 +422,9 @@
       "id": "M29",
       "invariantId": "I6",
       "killedBy": [
-        "tests/team-secret-scan.test.cjs :: tests/team-secret-scan.test.cjs"
+        "tests/team-secret-scan.test.cjs :: shared secret scanner detects token shapes, numeric passwords, nested arrays, cookies, __proto__, and escapes"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -405,6 +438,7 @@
       "killedBy": [
         "tests/team-secret-scan.test.cjs :: shared secret scanner detects token shapes, numeric passwords, nested arrays, cookies, __proto__, and escapes"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -418,6 +452,7 @@
       "killedBy": [
         "tests/team-secret-scan.test.cjs :: shared secret scanner detects token shapes, numeric passwords, nested arrays, cookies, __proto__, and escapes"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -431,6 +466,7 @@
       "killedBy": [
         "tests/team-golden-property.test.cjs :: Deterministic Property Oracle: transition legality, replay equivalence, atomicity, strict JSON, canary non-leakage, and bundle determinism"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -444,6 +480,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I4: replayCommands equivalence with live API and strict transition-table history replay"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -457,6 +494,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I4: replayCommands equivalence with live API and strict transition-table history replay"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -470,6 +508,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: blocker: claim only from claimable states, idempotent for same owner"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -483,6 +522,7 @@
       "killedBy": [
         "tests/team-board.test.cjs :: Round 10 I4: replayCommands equivalence with live API and strict transition-table history replay"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -496,6 +536,7 @@
       "killedBy": [
         "tests/team-dashboard.test.cjs :: deterministic dashboard bundle matches public/team.html and dist/team.html byte-for-byte with LF endings"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -509,6 +550,7 @@
       "killedBy": [
         "tests/team-gate.test.cjs :: verify-events.cjs fails closed on missing, malformed, duplicate-key, SHA-mismatched, count-mismatched, secret-bearing, or failing events"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -522,6 +564,7 @@
       "killedBy": [
         "tests/team-gate.test.cjs :: verify-events.cjs fails closed on missing, malformed, duplicate-key, SHA-mismatched, count-mismatched, secret-bearing, or failing events"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     },
     {
@@ -535,6 +578,7 @@
       "killedBy": [
         "tests/team-secret-scan.test.cjs :: workflow, CODEOWNERS, and package.json pass exact allowlists and reject weakening or CRLF+tampered mutations"
       ],
+      "reason": "BEHAVIORAL_TEST_FAILURE",
       "status": "killed"
     }
   ],

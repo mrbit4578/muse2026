@@ -27,6 +27,10 @@
       "minItems": 1,
       "type": "array"
     },
+    "revision": {
+      "minimum": 0,
+      "type": "integer"
+    },
     "tasks": {
       "items": {
         "additionalProperties": false,

@@ -70,6 +70,59 @@ function requireBoard(board) {
   }
 }
 
+function getBoardRevision(board) {
+  requireBoard(board);
+  if (!Object.prototype.hasOwnProperty.call(board, 'revision') || board.revision === undefined) {
+    return 0;
+  }
+  const rev = board.revision;
+  if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 0) {
+    throw new ContractError(
+      'INVALID_REVISION',
+      'contract',
+      'board.revision',
+      'board.revision must be a non-negative integer',
+    );
+  }
+  return rev;
+}
+
+function requireExactlyOneLead(agents, contextLabel) {
+  const field = contextLabel || 'board.agents';
+  if (!Array.isArray(agents)) {
+    throw new ContractError('INVALID_LEAD_COUNT', 'contract', field, 'exactly one team_lead required, got 0');
+  }
+  const leads = [];
+  for (let i = 0; i < agents.length; i += 1) {
+    const a = agents[i];
+    if (isPlainObject(a) && a.role === 'team_lead') {
+      leads.push(a);
+    }
+  }
+  if (leads.length !== 1) {
+    throw new ContractError(
+      'INVALID_LEAD_COUNT',
+      'contract',
+      field,
+      `exactly one team_lead required, got ${leads.length}`,
+    );
+  }
+  const lead = leads[0];
+  if (typeof lead.id !== 'string' || !AGENT_ID_RE.test(lead.id) || hasLoneSurrogate(lead.id)) {
+    throw new ContractError('INVALID_LEAD_ID', 'contract', field, 'team_lead id is invalid');
+  }
+  const sameIdCount = agents.filter((a) => isPlainObject(a) && a.id === lead.id).length;
+  if (sameIdCount !== 1) {
+    throw new ContractError(
+      'DUPLICATE_LEAD_ID',
+      'contract',
+      field,
+      'duplicate agent entry for team_lead id',
+    );
+  }
+  return lead.id;
+}
+
 function requireAgent(board, agentId) {
   if (typeof agentId !== 'string' || !AGENT_ID_RE.test(agentId)) {
     throw new ContractError('UNKNOWN_AGENT', 'contract', 'agentId', 'unknown agent: ' + safeDiagnosticId(agentId));
@@ -102,6 +155,8 @@ function checkValidHandoffFields(handoff, phaseLabel) {
 function prepareOperation(board, command, options) {
   const opts = options || {};
   requireBoard(board);
+  requireExactlyOneLead(board.agents, 'board.agents');
+  const baseRevision = getBoardRevision(board);
   if (!isPlainObject(command)) {
     throw new ContractError('INVALID_COMMAND', 'contract', 'command', 'command must be a plain object');
   }
@@ -167,14 +222,20 @@ function prepareOperation(board, command, options) {
       }
       return cloneJsonValue(t);
     });
+    const hbNoop = renewed === 0;
+    const nextRevision = hbNoop ? baseRevision : baseRevision + 1;
     const candidateBoard = cloneJsonValue(board);
     candidateBoard.tasks = nextTasks;
+    if (!hbNoop) candidateBoard.revision = nextRevision;
     return {
       op: 'heartbeat',
-      noop: renewed === 0,
+      noop: hbNoop,
       renewed,
       taskIndex: -1,
       nowMs,
+      baseRevision,
+      nextRevision,
+      committed: false,
       candidateBoard,
       nextTask: null,
       emittedEvent: null,
@@ -228,6 +289,9 @@ function prepareOperation(board, command, options) {
         renewed: 0,
         taskIndex,
         nowMs,
+        baseRevision,
+        nextRevision: baseRevision,
+        committed: false,
         candidateBoard: board,
         nextTask: null,
         emittedEvent: null,
@@ -311,8 +375,10 @@ function prepareOperation(board, command, options) {
     nextTask.leaseUntil = new Date(nowMs + leaseMinutes * 60000).toISOString();
     nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
 
+    const nextRevision = baseRevision + 1;
     const candidateBoard = cloneJsonValue(board);
     candidateBoard.tasks[taskIndex] = nextTask;
+    candidateBoard.revision = nextRevision;
 
     return {
       op: 'claim',
@@ -320,6 +386,9 @@ function prepareOperation(board, command, options) {
       renewed: 0,
       taskIndex,
       nowMs,
+      baseRevision,
+      nextRevision,
+      committed: false,
       candidateBoard,
       nextTask,
       emittedEvent,
@@ -454,8 +523,10 @@ function prepareOperation(board, command, options) {
     const emittedEvent = { at: nowIso, by: agentId, event: matchedRule.event };
     nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
 
+    const nextRevision = baseRevision + 1;
     const candidateBoard = cloneJsonValue(board);
     candidateBoard.tasks[taskIndex] = nextTask;
+    candidateBoard.revision = nextRevision;
 
     return {
       op: 'transition',
@@ -463,6 +534,9 @@ function prepareOperation(board, command, options) {
       renewed: 0,
       taskIndex,
       nowMs,
+      baseRevision,
+      nextRevision,
+      committed: false,
       candidateBoard,
       nextTask,
       emittedEvent,
@@ -494,6 +568,9 @@ function prepareOperation(board, command, options) {
         renewed: 0,
         taskIndex,
         nowMs,
+        baseRevision,
+        nextRevision: baseRevision,
+        committed: false,
         candidateBoard: board,
         nextTask: null,
         emittedEvent: null,
@@ -531,8 +608,10 @@ function prepareOperation(board, command, options) {
     if (matchedRule.clearsLease) nextTask.leaseUntil = null;
     nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
 
+    const nextRevision = baseRevision + 1;
     const candidateBoard = cloneJsonValue(board);
     candidateBoard.tasks[taskIndex] = nextTask;
+    candidateBoard.revision = nextRevision;
 
     return {
       op: 'confirmDone',
@@ -540,6 +619,9 @@ function prepareOperation(board, command, options) {
       renewed: 0,
       taskIndex,
       nowMs,
+      baseRevision,
+      nextRevision,
+      committed: false,
       candidateBoard,
       nextTask,
       emittedEvent,
@@ -557,6 +639,21 @@ function prepareOperation(board, command, options) {
 function validatePrepared(prepared, options) {
   if (!isPlainObject(prepared) || typeof prepared.op !== 'string') {
     throw new ContractError('INVALID_PREPARED_STATE', 'contract', 'prepared', 'invalid prepared operation envelope');
+  }
+  requireBoard(prepared.candidateBoard);
+  requireExactlyOneLead(prepared.candidateBoard.agents, 'board.agents');
+  if (
+    typeof prepared.baseRevision !== 'number' ||
+    !Number.isSafeInteger(prepared.baseRevision) ||
+    prepared.baseRevision < 0 ||
+    typeof prepared.nextRevision !== 'number' ||
+    !Number.isSafeInteger(prepared.nextRevision) ||
+    prepared.nextRevision !== (prepared.noop ? prepared.baseRevision : prepared.baseRevision + 1)
+  ) {
+    throw new ContractError('INVALID_REVISION', 'contract', 'prepared.baseRevision', 'invalid prepared revision envelope');
+  }
+  if (prepared.committed === true) {
+    throw new ContractError('STALE_BASE_REVISION', 'concurrency', 'board.revision', 'prepared operation was already committed');
   }
   if (prepared.noop) {
     prepared.validated = true;
@@ -621,14 +718,41 @@ function validatePrepared(prepared, options) {
 }
 
 /**
- * Step 3 of Atomic Pipeline: commitPrepared (infallible synchronous commit).
+ * Step 3 of Atomic Pipeline: commitPrepared (infallible synchronous commit
+ * with optimistic base-revision check and single-lead guard).
  */
 function commitPrepared(board, prepared) {
   if (!prepared || prepared.validated !== true) {
     throw new ContractError('UNVALIDATED_COMMIT', 'contract', 'prepared', 'cannot commit unvalidated operation');
   }
   requireBoard(board);
+  requireExactlyOneLead(board.agents, 'board.agents');
+  requireBoard(prepared.candidateBoard);
+  requireExactlyOneLead(prepared.candidateBoard.agents, 'board.agents');
+  if (
+    typeof prepared.baseRevision !== 'number' ||
+    !Number.isSafeInteger(prepared.baseRevision) ||
+    prepared.baseRevision < 0 ||
+    typeof prepared.nextRevision !== 'number' ||
+    !Number.isSafeInteger(prepared.nextRevision) ||
+    prepared.nextRevision !== (prepared.noop ? prepared.baseRevision : prepared.baseRevision + 1)
+  ) {
+    throw new ContractError('INVALID_REVISION', 'contract', 'prepared.baseRevision', 'invalid prepared revision envelope');
+  }
+  if (prepared.committed === true) {
+    throw new ContractError('STALE_BASE_REVISION', 'concurrency', 'board.revision', 'prepared operation was already committed');
+  }
+  const currentRevision = getBoardRevision(board);
+  if (currentRevision !== prepared.baseRevision) {
+    throw new ContractError(
+      'STALE_BASE_REVISION',
+      'concurrency',
+      'board.revision',
+      `stale base revision: expected ${prepared.baseRevision}, got ${currentRevision}`,
+    );
+  }
   if (prepared.noop) {
+    prepared.committed = true;
     return prepared.op === 'heartbeat' ? 0 : board.tasks[prepared.taskIndex];
   }
   if (prepared.op === 'heartbeat') {
@@ -639,6 +763,8 @@ function commitPrepared(board, prepared) {
         dst.leaseUntil = src.leaseUntil;
       }
     }
+    board.revision = prepared.nextRevision;
+    prepared.committed = true;
     return prepared.renewed;
   }
 
@@ -652,6 +778,8 @@ function commitPrepared(board, prepared) {
   for (const key of Object.getOwnPropertyNames(next)) {
     defineOwnField(target, key, cloneJsonValue(next[key]));
   }
+  board.revision = prepared.nextRevision;
+  prepared.committed = true;
   return target;
 }
 
@@ -671,6 +799,8 @@ function executeOperation(board, command, options) {
  */
 function replayCommands(initialBoard, commands, options) {
   requireBoard(initialBoard);
+  requireExactlyOneLead(initialBoard.agents, 'board.agents');
+  getBoardRevision(initialBoard);
   if (!Array.isArray(commands)) {
     throw new ContractError('INVALID_COMMANDS', 'contract', 'commands', 'commands must be an array');
   }
@@ -687,7 +817,16 @@ function replayCommands(initialBoard, commands, options) {
  */
 function replayTaskHistory(agents, task, leadId, options) {
   const opts = options || {};
-  const history = Array.isArray(task.history) ? task.history : [];
+  let verifiedLeadId;
+  try {
+    verifiedLeadId = requireExactlyOneLead(agents, 'agents');
+  } catch (err) {
+    return { ok: false, errors: [err && err.message ? err.message : 'exactly one team_lead required'] };
+  }
+  if (leadId !== verifiedLeadId) {
+    return { ok: false, errors: ['leadId must match the single team_lead'] };
+  }
+  const history = Array.isArray(task && task.history) ? task.history : [];
   if (history.length === 0) {
     return { ok: true, errors: [] };
   }
@@ -931,9 +1070,17 @@ function validateBoard(board, now = Date.now(), options) {
     errors.push('board.version must be 1');
   }
 
+  if (
+    Object.prototype.hasOwnProperty.call(board, 'revision') &&
+    board.revision !== undefined &&
+    (typeof board.revision !== 'number' || !Number.isSafeInteger(board.revision) || board.revision < 0)
+  ) {
+    errors.push('board.revision must be a non-negative integer');
+  }
+
   // Check closed board keys
   for (const k of Object.getOwnPropertyNames(board)) {
-    if (hasLoneSurrogate(k) || !['version', 'agents', 'tasks'].includes(k)) {
+    if (hasLoneSurrogate(k) || !['version', 'revision', 'agents', 'tasks'].includes(k)) {
       errors.push('board has unknown or invalid field');
       break;
     }
@@ -1216,6 +1363,17 @@ function validateLivePair(board, reg, now = Date.now(), options) {
 
   const regField = validateRegistryContract(reg);
   if (regField !== null) return regField;
+
+  try {
+    requireExactlyOneLead(board.agents, 'board.agents');
+  } catch (_) {
+    return 'board.agents team_lead count';
+  }
+  try {
+    requireExactlyOneLead(reg.agents, 'registry.agents');
+  } catch (_) {
+    return 'registry.agents team_lead count';
+  }
 
   const boardMap = new Map(board.agents.map((a) => [a.id, a.role]));
   const regMap = new Map(reg.agents.map((a) => [a.id, a.role]));
@@ -1532,6 +1690,8 @@ module.exports = {
   scanJsonValue,
   scanRawContentDetailed,
   safeDiagnosticId,
+  getBoardRevision,
+  requireExactlyOneLead,
   prepareOperation,
   validatePrepared,
   commitPrepared,

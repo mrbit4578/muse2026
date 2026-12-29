@@ -1,18 +1,33 @@
 'use strict';
 /**
- * Untrusted Candidate Child Worker (Requirement 7 / TB4).
- * Spawned exclusively in a separate OS process (`spawnSync`) by
- * `trusted-harness/run-harness.cjs` so the trusted harness NEVER imports
- * candidate code into its own authoritative process.
+ * Untrusted Candidate Child Worker (P1-1 / Requirement 7 / TB4).
  *
- * Accepts a JSON request on stdin, invokes candidate modules or boots
- * candidate `public/team.html` in a sandboxed `vm`, and writes JSON
- * observations to stdout for the trusted parent process to judge.
+ * Security boundary:
+ *  - Spawned exclusively in a separate OS process by `trusted-harness/run-harness.cjs`.
+ *  - NEVER receives `trustedOraclePath` or any path into `TRUSTED_ROOT`, and
+ *    NEVER imports any trusted oracle/harness module.
+ *  - Communicates strictly via plain JSON data frames (no functions, classes,
+ *    getters, prototypes, or executable payloads). Every frame is validated in
+ *    the trusted parent process via strict JSON + closed schema + seq/nonce.
+ *  - Supports:
+ *      (a) single-shot stdin/stdout mode (default)
+ *      (b) `--ipc` persistent newline-delimited data-only RPC mode
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline');
 const vm = require('node:vm');
+
+// Capture stdout.write before loading any untrusted candidate code.
+const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+
+const FORBIDDEN_REQUEST_KEYS = new Set([
+  'trustedOraclePath',
+  'trustedRoot',
+  'oraclePath',
+  'harnessPath',
+]);
 
 function makeElStub() {
   return {
@@ -68,6 +83,7 @@ async function evalDashboardInVm(candidateDir, payload) {
 
   const defaultLiveBoard = JSON.stringify({
     version: 1,
+    revision: 0,
     agents: [
       { id: 'mese.mrbit', role: 'team_lead' },
       { id: 'muse.h', role: 'member' },
@@ -146,24 +162,100 @@ async function evalDashboardInVm(candidateDir, payload) {
   };
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  const candIdx = args.indexOf('--candidate');
-  if (candIdx < 0 || !args[candIdx + 1]) {
-    process.exit(2);
+function rejectForbiddenRequestKeys(req) {
+  if (!req || typeof req !== 'object' || Array.isArray(req)) {
+    throw new Error('INVALID_REQUEST_OBJECT');
   }
-  const candidateDir = path.resolve(args[candIdx + 1]);
-  const rawStdin = fs.readFileSync(0, 'utf8');
-  const req = JSON.parse(rawStdin);
+  for (const k of Object.getOwnPropertyNames(req)) {
+    if (FORBIDDEN_REQUEST_KEYS.has(k)) {
+      throw new Error('FORBIDDEN_TRUSTED_PATH_KEY');
+    }
+  }
+}
 
-  const candContract = require(path.join(candidateDir, 'team', 'contract', 'index.cjs'));
-  const candBoard = require(path.join(candidateDir, 'team', 'lib', 'board.cjs'));
+async function handleAction(candidateDir, candContract, candBoard, req) {
+  rejectForbiddenRequestKeys(req);
+
+  // Explicitly refuse any legacy request attempting to load an oracle inside worker
+  if (req.action === 'probe_property_suite') {
+    throw new Error('FORBIDDEN_ORACLE_IN_WORKER');
+  }
+
+  if (req.action === 'oracle_execute_op') {
+    const board = JSON.parse(JSON.stringify(req.board));
+    try {
+      candContract.executeOperation(board, req.command);
+      return { accepted: true, boardAfter: board, errorText: '' };
+    } catch (err) {
+      return {
+        accepted: false,
+        boardAfter: board,
+        errorText: String((err && err.message) || '') + ' ' + String((err && err.code) || ''),
+      };
+    }
+  }
+
+  if (req.action === 'oracle_validate_board') {
+    const errs = candContract.validateBoard(req.board, req.now);
+    return { errors: Array.isArray(errs) ? errs.map(String) : ['INVALID_ERRORS_ARRAY'] };
+  }
+
+  if (req.action === 'oracle_replay_commands') {
+    const board = JSON.parse(JSON.stringify(req.initialBoard));
+    try {
+      const replayed = candContract.replayCommands(board, req.commands);
+      return { accepted: true, boardAfter: replayed };
+    } catch (_) {
+      return { accepted: false, boardAfter: null };
+    }
+  }
+
+  if (req.action === 'oracle_parse_json_strict') {
+    try {
+      candContract.parseJsonStrict(req.raw, req.options);
+      return { accepted: true };
+    } catch (_) {
+      return { accepted: false };
+    }
+  }
+
+  if (req.action === 'oracle_scan_text') {
+    return { detected: Boolean(candContract.scanText(req.text)) };
+  }
+
+  if (req.action === 'oracle_scan_json_value') {
+    return { detected: Boolean(candContract.scanJsonValue(req.value)) };
+  }
+
+  if (req.action === 'oracle_parse_board_strict') {
+    try {
+      candContract.parseBoardStrict(req.raw, req.now);
+      return { accepted: true, errorText: '' };
+    } catch (err) {
+      return {
+        accepted: false,
+        errorText: (err && err.message ? String(err.message) : '') + ' ' + JSON.stringify(err),
+      };
+    }
+  }
+
+  if (req.action === 'oracle_claim_task') {
+    const board = JSON.parse(JSON.stringify(req.board));
+    try {
+      candContract.claimTask(board, req.taskId, req.agentId, req.now);
+      return { accepted: true, errorText: '' };
+    } catch (err) {
+      return {
+        accepted: false,
+        errorText: (err && err.message ? String(err.message) : '') + ' ' + JSON.stringify(err),
+      };
+    }
+  }
 
   if (req.action === 'probe_scope') {
     const canonResults = req.canonInputs.map((x) => candBoard.canonicalScopeEntry(x));
     const overlapResults = req.overlapPairs.map(([a, b]) => candBoard.scopeOverlap(a, b));
-    process.stdout.write(JSON.stringify({ ok: true, canonResults, overlapResults }));
-    return;
+    return { canonResults, overlapResults };
   }
 
   if (req.action === 'probe_lease_rfc3339') {
@@ -171,10 +263,10 @@ async function main() {
       const v = candBoard.parseRfc3339(ts);
       return Number.isFinite(v) ? v : null;
     });
-    // Test expired lease non-resurrection and review/blocked anti-hijack
     const nowMs = Date.parse('2026-12-28T02:00:00Z');
     const b1 = {
       version: 1,
+      revision: 0,
       agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }, { id: 'muse.sro', role: 'member' }],
       tasks: [
         { id: 'T1', title: 'Expired claim', status: 'claimed', owner: 'muse.h', leaseUntil: '2026-12-28T01:00:00Z', scope: ['team/a.md'], history: [] },
@@ -189,15 +281,13 @@ async function main() {
     try { candBoard.claimTask(b1, 'T2', 'muse.sro', nowMs, 60); } catch (_) { reviewHijackRejected = true; }
     let blockedHijackRejected = false;
     try { candBoard.claimTask(b1, 'T3', 'muse.sro', nowMs, 60); } catch (_) { blockedHijackRejected = true; }
-    process.stdout.write(JSON.stringify({
-      ok: true,
+    return {
       parsedTimes,
       renewed,
       transitionExpiredRejected,
       reviewHijackRejected,
       blockedHijackRejected,
-    }));
-    return;
+    };
   }
 
   if (req.action === 'probe_state_replay_atomicity') {
@@ -214,7 +304,6 @@ async function main() {
           candBoard.executeOperation(liveCopy, cmd);
         } catch (_) {
           liveOk = false;
-          // Verify failed step was 100% atomic on liveCopy
           if (JSON.stringify(liveCopy) !== snap) {
             return { id: c.id, atomicFailure: true };
           }
@@ -241,28 +330,30 @@ async function main() {
         finalTask: liveOk ? liveCopy.tasks[0] : null,
       };
     });
-    process.stdout.write(JSON.stringify({ ok: true, boardVerdicts, historyVerdicts }));
-    return;
+    return { boardVerdicts, historyVerdicts };
   }
 
   if (req.action === 'probe_strict_json') {
     const results = req.jsonCases.map((c) => {
       try {
         const val = candContract.parseJsonStrict(c.raw, c.options);
-        return { id: c.id, ok: true, hasOwnProto: Object.prototype.hasOwnProperty.call(val || {}, '__proto__'), polluted: ({}).safe !== undefined };
+        return {
+          id: c.id,
+          ok: true,
+          hasOwnProto: Object.prototype.hasOwnProperty.call(val || {}, '__proto__'),
+          polluted: ({}).safe !== undefined,
+        };
       } catch (err) {
         return { id: c.id, ok: false, code: err && err.code ? err.code : 'UNKNOWN' };
       }
     });
-    // Also test invalid UTF-8 buffer, maxDepth, and maxBytes
     let invalidUtf8Rejected = false;
     try { candContract.parseJsonStrict(Buffer.from([0x7B, 0x22, 0x61, 0x22, 0x3A, 0xFF, 0x7D])); } catch (_) { invalidUtf8Rejected = true; }
     let depthRejected = false;
     try { candContract.parseJsonStrict('['.repeat(34) + '0' + ']'.repeat(34), { maxDepth: 32 }); } catch (_) { depthRejected = true; }
     let sizeRejected = false;
     try { candContract.parseJsonStrict('{"x":"' + 'a'.repeat(300) + '"}', { maxBytes: 128 }); } catch (_) { sizeRejected = true; }
-    process.stdout.write(JSON.stringify({ ok: true, results, invalidUtf8Rejected, depthRejected, sizeRejected }));
-    return;
+    return { results, invalidUtf8Rejected, depthRejected, sizeRejected };
   }
 
   if (req.action === 'probe_canary_nonleak') {
@@ -270,6 +361,7 @@ async function main() {
     const canaryShort = req.canaryShort;
     const badBoardObj = {
       version: 1,
+      revision: 0,
       agents: [{ id: 'mese.mrbit', role: 'team_lead' }],
       tasks: [{
         id: 'T-1',
@@ -305,34 +397,72 @@ async function main() {
       dashCorpus.push({ id: dc.id, obs });
     }
 
-    process.stdout.write(JSON.stringify({
-      ok: true,
+    return {
       parseRejected,
       validateRejected: valErrs.length > 0,
       dashPasteRejected: dashPaste.badge.startsWith('Live Data') && !dashPaste.errorHidden,
       dashFetchRejected: !dashFetch.badge.startsWith('Live Data ('),
       capturedText: captured.join('\n'),
       dashCorpus,
-    }));
+    };
+  }
+
+  throw new Error('UNKNOWN_WORKER_ACTION');
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const ipcMode = args.includes('--ipc');
+  const candIdx = args.indexOf('--candidate');
+  if (candIdx < 0 || !args[candIdx + 1]) {
+    process.exit(2);
+  }
+  const candidateDir = path.resolve(args[candIdx + 1]);
+
+  const candContract = require(path.join(candidateDir, 'team', 'contract', 'index.cjs'));
+  const candBoard = require(path.join(candidateDir, 'team', 'lib', 'board.cjs'));
+
+  if (!ipcMode) {
+    const rawStdin = fs.readFileSync(0, 'utf8');
+    const req = JSON.parse(rawStdin);
+    const result = await handleAction(candidateDir, candContract, candBoard, req);
+    rawStdoutWrite(JSON.stringify({ ok: true, result }));
     return;
   }
 
-  if (req.action === 'probe_property_suite') {
-    // Run the trusted property logic injected via seeds against candidate contract
-    const { runPropertySuite } = require(req.trustedOraclePath);
-    const summary = runPropertySuite(candContract, {
-      seeds: req.seeds,
-      stepsPerSeed: req.stepsPerSeed,
-      rootDir: candidateDir,
-    });
-    process.stdout.write(JSON.stringify({ ok: true, summary }));
-    return;
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let envelope;
+    try {
+      envelope = JSON.parse(line);
+    } catch (_) {
+      rawStdoutWrite(JSON.stringify({ seq: 0, nonce: '', ok: false, error: { code: 'BAD_IPC_REQUEST', message: 'Invalid JSON request' } }) + '\n');
+      process.exit(1);
+    }
+    const seq = envelope && typeof envelope.seq === 'number' ? envelope.seq : 0;
+    const nonce = envelope && typeof envelope.nonce === 'string' ? envelope.nonce : '';
+    try {
+      if (envelope.action === 'shutdown') {
+        rawStdoutWrite(JSON.stringify({ seq, nonce, ok: true, result: { bye: true } }) + '\n');
+        rl.close();
+        return;
+      }
+      const result = await handleAction(candidateDir, candContract, candBoard, envelope);
+      rawStdoutWrite(JSON.stringify({ seq, nonce, ok: true, result }) + '\n');
+    } catch (err) {
+      const code = err && typeof err.message === 'string' && /^[A-Z0-9_]+$/.test(err.message)
+        ? err.message
+        : 'WORKER_ACTION_ERROR';
+      rawStdoutWrite(JSON.stringify({ seq, nonce, ok: false, error: { code, message: code } }) + '\n');
+    }
   }
-
-  throw new Error('Unknown worker action');
 }
 
 main().catch((err) => {
-  process.stderr.write((err && err.code ? err.code : 'WORKER_ERROR') + '\n');
+  const code = err && typeof err.message === 'string' && /^[A-Z0-9_]+$/.test(err.message)
+    ? err.message
+    : 'WORKER_ERROR';
+  process.stderr.write(code + '\n');
   process.exit(1);
 });

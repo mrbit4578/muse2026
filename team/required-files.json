@@ -18,6 +18,7 @@
     "team/contract/secret-scan.cjs",
     "team/contract/compiled-validators.gen.cjs",
     "team/contract/index.cjs",
+    "team/contract/persist.cjs",
     "team/codegen/generate.cjs",
     "team/codegen/build-dashboard.cjs",
     "team/dashboard/template.html",
@@ -38,7 +39,8 @@
     "tests/team-golden-property.test.cjs",
     "tests/team-live-validate.test.cjs",
     "tests/team-secret-scan.test.cjs",
-    "tests/team-gate.test.cjs"
+    "tests/team-gate.test.cjs",
+    "tests/team-p1-regressions.test.cjs"
   ],
   "tests": [
     "tests/team-board.test.cjs",
@@ -46,7 +48,8 @@
     "tests/team-golden-property.test.cjs",
     "tests/team-live-validate.test.cjs",
     "tests/team-secret-scan.test.cjs",
-    "tests/team-gate.test.cjs"
+    "tests/team-gate.test.cjs",
+    "tests/team-p1-regressions.test.cjs"
   ],
   "dashboard": [
     "team/dashboard-required.json",
