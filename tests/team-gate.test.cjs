@@ -164,10 +164,43 @@ test('round9 gate: rejects if(false), empty callbacks, symlinks, malformed/CR TA
     assert.throws(() => preflight(tmp, {}), /required file missing/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
-  const goodTap = 'TAP version 13\n1..2\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
+  const goodTap = 'TAP version 13\n1..2\nok 1 - a\nok 2 - b\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
   assert.equal(tapOutputOk(goodTap), true);
   assert.equal(tapOutputOk(goodTap.replace(/\n/g, '\r\n')), true);
   assert.equal(tapOutputOk(goodTap + '\r# fail 1\n'), false);
   assert.equal(tapOutputOk(goodTap + 'Bail out! boom\n'), false);
   assert.equal(tapOutputOk('TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'), false);
+});
+
+test('round9 follow-up: de-wired validateBoard, duplicate registry agent, duplicate TAP numbers, and dangling/inside symlinks fail', () => {
+  const { BASELINE, preflight, tapOutputOk } = require('../team/team-gate.cjs');
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-gate-r9f-'));
+  try {
+    for (const rel of BASELINE.required) {
+      const dst = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(path.join(root, rel), dst);
+    }
+    const lv = path.join(tmp, 'tests/team-live-validate.test.cjs');
+    const origLv = fs.readFileSync(lv, 'utf8');
+    fs.writeFileSync(lv, origLv.replace(/validateBoard/g, 'noop'));
+    assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
+    fs.writeFileSync(lv, origLv);
+
+    const regPath = path.join(tmp, 'team/registry.json');
+    const origReg = fs.readFileSync(regPath, 'utf8');
+    const reg = JSON.parse(origReg);
+    reg.agents.push({ ...reg.agents[1] });
+    fs.writeFileSync(regPath, JSON.stringify(reg));
+    assert.throws(() => preflight(tmp, {}), /duplicate registry agent/);
+    fs.writeFileSync(regPath, origReg);
+
+    const boardPath = path.join(tmp, 'team/board.json');
+    fs.unlinkSync(boardPath);
+    fs.symlinkSync(path.join(tmp, 'nonexistent.json'), boardPath);
+    assert.throws(() => preflight(tmp, {}), /required file missing/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+
+  const dupTap = 'TAP version 13\n1..2\nok 1 - a\nok 1 - b\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
+  assert.equal(tapOutputOk(dupTap), false);
 });

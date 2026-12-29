@@ -59,7 +59,7 @@ function validate(root, env = process.env, inspectBase = baseHasDashboard,
 }
 const REQUIRED_MARKERS = {
   'tests/team-board.test.cjs': ['validateBoard', 'confirmDone', 'round8: done history'],
-  'tests/team-live-validate.test.cjs': ['validateLive', 'board.schema.json', 'round8 schema'],
+  'tests/team-live-validate.test.cjs': ['validateBoard', 'validateLive', 'board.schema.json', 'round8 schema'],
   'tests/team-secret-scan.test.cjs': ['scanFile', 'SECRET_KEYS', 'cookies'],
   'tests/team-gate.test.cjs': ['preflight', 'round8 gate'],
   'tests/team-dashboard.test.cjs': ['bootDashboard', 'round8 intake'],
@@ -87,6 +87,8 @@ function tapOutputOk(output) {
   const plan = /^1\.\.(\d+)$/m.exec(norm);
   if (!plan || Number(plan[1]) <= 0) return false;
   const total = Number(plan[1]);
+  const nums = [...norm.matchAll(/^(?:ok|not ok) (\d+)\b/gm)].map((m) => Number(m[1]));
+  if (nums.length !== total || new Set(nums).size !== total) return false;
   const summary = {};
   for (const m of norm.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm)) summary[m[1]] = Number(m[2]);
   return summary.tests === total && summary.pass === total && summary.fail === 0
@@ -98,6 +100,8 @@ function independentChecks(root, dashboard) {
   const registry = readJson('team/registry.json');
   readJson('team/board.schema.json');
   if (validateBoard(board).length) throw new Error('live board invalid');
+  const regIds = Array.isArray(registry.agents) ? registry.agents.map((a) => a && a.id) : [];
+  if (new Set(regIds).size !== regIds.length) throw new Error('duplicate registry agent');
   const projectIds = new Set((registry.projects || []).map((x) => x && x.id));
   const registryAgents = new Map((registry.agents || []).map((x) => [x && x.id, x && x.role]));
   if (!projectIds.size || [...projectIds].some((id) => !/^[a-z0-9._-]+$/.test(id || ''))

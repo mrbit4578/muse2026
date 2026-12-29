@@ -252,3 +252,7 @@ test('round9 scanner: detects csrf, session_token, session-id, __proto__ safely,
   assert.equal(({}).token, undefined);
   assert.ok(secretJson(JSON.parse('{"' + 'tok' + 'en":"' + c + '"}')));
 });
+
+test('round9 follow-up: benign prose with csrf/session/__proto__ does not flag', () => {
+  assert.equal(scanText('Documentation about csrf protection, session handling, and __proto__ safety.'), false);
+});
