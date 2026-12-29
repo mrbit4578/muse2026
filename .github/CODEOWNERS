@@ -1,0 +1,9 @@
+# Team coordination + CI gate: owner review required (enforced when branch
+# protection "Require review from Code Owners" is enabled on main).
+/team/ @mrbit4578
+/tests/team-*.test.cjs @mrbit4578
+/public/team.html @mrbit4578
+/.github/workflows/ @mrbit4578
+/.github/CODEOWNERS @mrbit4578
+/package.json @mrbit4578
+/package-lock.json @mrbit4578

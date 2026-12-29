@@ -111,9 +111,14 @@ test('blocker: claim only from claimable states, idempotent for same owner', () 
     c.tasks[2] = {
       ...c.tasks[2], status,
       owner: status === 'backlog' ? null : 'muse.h',
-      leaseUntil: status === 'backlog' ? null : new Date(NOW + 3600000).toISOString(),
+      leaseUntil: status === 'backlog' || status === 'done' ? null : new Date(NOW + 3600000).toISOString(),
       ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
-      ...(status === 'done' ? { confirmedBy: 'mese.mrbit' } : {}),
+      ...(status === 'done' ? { confirmedBy: 'mese.mrbit', history: [
+        { at: new Date(NOW - 180000).toISOString(), by: 'muse.h', event: 'claim' },
+        { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'in_progress' },
+        { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
+        { at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' },
+      ], confirmedAt: new Date(NOW).toISOString(), selfConfirmed: false } : {}),
     };
     assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
   }
@@ -278,8 +283,9 @@ test('BLOCKER Gemini: scopeOverlap fails closed, case/alias forms collide', () =
     assert.equal(scopeOverlap(['docs'], bad), true, JSON.stringify(bad));
   }
   assert.equal(scopeOverlap(['TEAM/LIB'], ['team/lib/x']), true); // case
-  assert.equal(scopeOverlap(['ＴＥＡＭ/lib'], ['team/lib']), true); // fullwidth NFKC
-  assert.equal(scopeOverlap(['straße'], ['STRASSE/x']), true); // ß casefold
+  assert.equal(scopeOverlap(['ＴＥＡＭ/lib'], ['team/lib']), false); // NFC: fullwidth is a different path
+  assert.equal(scopeOverlap(['straße.md'], ['strasse.md']), false); // no ß->ss fold: different files
+  assert.equal(scopeOverlap(['STRASSE.md'], ['strasse.md']), true); // case-insensitive
   assert.equal(canonicalScopeEntry('team./lib'), null); // Windows trailing dot
   assert.equal(canonicalScopeEntry('team /lib'), null); // Windows trailing space
   assert.equal(canonicalScopeEntry('team/lib:ads'), null); // ADS colon
@@ -299,4 +305,147 @@ test('BLOCKER Gemini: ready/backlog must be ownerless (no ready hijack)', () => 
   const c = board();
   c.tasks[0] = { ...c.tasks[0], status: 'backlog', leaseUntil: new Date(NOW + 60000).toISOString() };
   assert.match(validateBoard(c, NOW).join(), /backlog task must have leaseUntil null/);
+});
+
+
+test('real claims: blocked never reserves scope; same owner overlap is allowed', () => {
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', NOW);
+  transition(b, 'T1', 'muse.h', 'blocked', null, NOW);
+  claimTask(b, 'T2', 'muse.sro', NOW);
+  assert.deepEqual(validateBoard(b, NOW), []);
+  const c = board();
+  claimTask(c, 'T1', 'muse.h', NOW);
+  claimTask(c, 'T2', 'muse.h', NOW);
+  assert.deepEqual(validateBoard(c, NOW), []);
+});
+
+test('strict RFC3339 parser and now apply uniformly to core operations', () => {
+  const { parseRfc3339, leaseExpired } = require('../team/lib/board.cjs');
+  for (const value of ['2026-12-28', '2026-12-28T00:00:00', '2026-02-29T00:00:00Z', '2026-01-01T24:00:00Z', '2026-01-01T00:00:00+24:00', '1']) {
+    assert.ok(Number.isNaN(parseRfc3339(value)));
+    const b = board(); b.tasks[0] = { ...b.tasks[0], status: 'claimed', owner: 'muse.h', leaseUntil: value };
+    assert.ok(validateBoard(b, NOW).length > 0);
+    assert.equal(leaseExpired(b.tasks[0], NOW), true);
+  }
+  assert.equal(parseRfc3339('2026-12-28T07:00:00+07:00'), NOW);
+  assert.ok(Number.isFinite(parseRfc3339('2000-02-29T00:00:00Z')));
+  assert.ok(Number.isNaN(parseRfc3339('1900-02-29T00:00:00Z')));
+  const b = board();
+  claimTask(b, 'T1', 'muse.h', '2026-12-28T07:00:00+07:00');
+  assert.equal(b.tasks[0].claimedAt, '2026-12-28T00:00:00.000Z');
+  assert.equal(heartbeat(b, 'muse.h', '2026-12-28T00:01:00Z'), 1);
+  transition(b, 'T1', 'muse.h', 'in_progress', null, '2026-12-28T00:02:00Z');
+  transition(b, 'T1', 'muse.h', 'review', HANDOFF, '2026-12-28T00:03:00Z');
+  confirmDone(b, 'T1', 'mese.mrbit', '2026-12-28T00:04:00Z');
+  assert.deepEqual(validateBoard(b, '2026-12-28T00:05:00Z'), []);
+  for (const bad of ['2026-12-28T00:00:00', NaN, Infinity]) {
+    assert.throws(() => claimTask(board(), 'T1', 'muse.h', bad), /now must be a valid timestamp/);
+    assert.ok(validateBoard(board(), bad).length);
+  }
+});
+
+test('handoff type and complete strings, non-active leases', () => {
+  for (const handoff of [null, [], 'text', 1]) {
+    const b = board(); b.tasks[0].status = 'backlog'; b.tasks[0].handoff = handoff;
+    assert.match(validateBoard(b, NOW).join(), /handoff must be an object/);
+  }
+  const b = board(); b.tasks[0].status = 'done'; b.tasks[0].confirmedBy = 'mese.mrbit';
+  b.tasks[0].handoff = HANDOFF; b.tasks[0].leaseUntil = '2999-01-01T00:00:00Z';
+  assert.match(validateBoard(b, NOW).join(), /done task must have leaseUntil null/);
+  b.tasks[0].leaseUntil = null; b.tasks[0].handoff = { ...HANDOFF, summary: 42 };
+  assert.match(validateBoard(b, NOW).join(), /handoff.summary/);
+});
+
+test('round7: done needs owner + history, title needs non-whitespace', () => {
+  const genuine = () => {
+    const b = board();
+    Object.assign(b.tasks[0], { status: 'done', owner: 'muse.h', leaseUntil: null,
+      confirmedBy: 'mese.mrbit', handoff: HANDOFF, history: [
+        { at: new Date(NOW - 180000).toISOString(), by: 'muse.h', event: 'claim' },
+        { at: new Date(NOW - 120000).toISOString(), by: 'muse.h', event: 'in_progress' },
+        { at: new Date(NOW - 60000).toISOString(), by: 'muse.h', event: 'review' },
+        { at: new Date(NOW).toISOString(), by: 'mese.mrbit', event: 'done' },
+      ], confirmedAt: new Date(NOW).toISOString(), selfConfirmed: false });
+    return b;
+  };
+  assert.deepEqual(validateBoard(genuine(), NOW), []);
+  const noOwner = genuine(); noOwner.tasks[0].owner = null;
+  assert.match(validateBoard(noOwner, NOW).join(), /done without owner/);
+  for (const history of [[], undefined, 'x']) {
+    const b = genuine(); b.tasks[0].history = history;
+    assert.match(validateBoard(b, NOW).join(), /done without history|history must be an array/);
+  }
+  for (const title of ['', '   ', '\t\n', 42, undefined]) {
+    const b = board(); b.tasks[0].title = title;
+    assert.match(validateBoard(b, NOW).join(), /title must be a non-empty string/);
+  }
+});
+
+test('round8: done history proves claim/review/lead confirmation and metadata', () => {
+  const at = (m) => `2026-12-28T00:0${m}:00Z`;
+  const genuine = () => ({
+    version: 1,
+    agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{
+      id: 'T-1', title: 'Valid title', project: 'p1', status: 'done', owner: 'muse.h',
+      confirmedBy: 'mese.mrbit', confirmedAt: at(3), selfConfirmed: false,
+      leaseUntil: null, scope: ['team/README.md'],
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+      history: [
+        { at: at(0), by: 'muse.h', event: 'claim' },
+        { at: at(1), by: 'muse.h', event: 'in_progress' },
+        { at: at(2), by: 'muse.h', event: 'review' },
+        { at: at(3), by: 'mese.mrbit', event: 'done' },
+      ],
+    }],
+  });
+  assert.deepEqual(validateBoard(genuine()), []);
+  const mutations = [
+    (t) => { t.history = [null]; },
+    (t) => { t.history = t.history.slice(0, 1); },
+    (t) => { t.history.at(-1).by = 'muse.h'; },
+    (t) => { t.history.splice(2, 1); },
+    (t) => { t.history.push({ at: at(4), by: 'muse.h', event: 'blocked' }); },
+    (t) => { t.confirmedAt = at(4); },
+    (t) => { t.selfConfirmed = true; },
+    (t) => { delete t.confirmedAt; },
+    (t) => { delete t.selfConfirmed; },
+    (t) => { t.history[1].at = '2025-12-28T00:00:00Z'; },
+    (t) => { t.history[0].at = 'not-a-date'; },
+    (t) => { t.history[0].by = 'unknown'; },
+    (t) => { t.history[0].event = 'invented'; },
+  ];
+  for (const mutate of mutations) {
+    const b = genuine(); mutate(b.tasks[0]);
+    assert.ok(validateBoard(b).length > 0, 'done history mutation must fail');
+  }
+});
+
+test('round9: done history rejects duplicate done events and intervening events between review and done', () => {
+  const mkDone = (history) => ({
+    version: 1,
+    agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{
+      id: 'T-1', title: 'Valid title', project: 'p1', status: 'done', owner: 'muse.h',
+      confirmedBy: 'mese.mrbit', confirmedAt: '2026-12-28T00:02:00Z', selfConfirmed: false,
+      leaseUntil: null, scope: ['team/README.md'],
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+      history,
+    }],
+  });
+  const dupDone = mkDone([
+    { at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'claim' },
+    { at: '2026-12-28T00:01:00Z', by: 'mese.mrbit', event: 'done' },
+    { at: '2026-12-28T00:01:30Z', by: 'muse.h', event: 'review' },
+    { at: '2026-12-28T00:02:00Z', by: 'mese.mrbit', event: 'done' },
+  ]);
+  assert.ok(validateBoard(dupDone).some((e) => e.includes('duplicate done')));
+  const intervening = mkDone([
+    { at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'claim' },
+    { at: '2026-12-28T00:01:00Z', by: 'muse.h', event: 'review' },
+    { at: '2026-12-28T00:01:30Z', by: 'muse.h', event: 'in_progress' },
+    { at: '2026-12-28T00:02:00Z', by: 'mese.mrbit', event: 'done' },
+  ]);
+  assert.ok(validateBoard(intervening).some((e) => e.includes('intervening')));
 });

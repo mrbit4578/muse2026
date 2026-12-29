@@ -16,6 +16,7 @@ const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done'
 const ACTIVE = new Set(['claimed', 'in_progress', 'review']);
 const CLAIMABLE = new Set(['ready']); // + expired claimed/in_progress (reclaim)
 const AGENT_ID = /^[a-z0-9._-]+$/;
+const HISTORY_EVENTS = new Set(['claim', 'reclaim', 'claimed', 'in_progress', 'blocked', 'ready', 'review', 'done']);
 
 /**
  * Canonical form of one scope entry, preserving case for display.
@@ -25,8 +26,10 @@ const AGENT_ID = /^[a-z0-9._-]+$/;
  */
 function canonicalScopeEntry(entry) {
   if (typeof entry !== 'string') return null;
-  // NFKC folds fullwidth/compatibility forms so they cannot bypass overlap.
-  let s = entry.normalize('NFKC').trim().replace(/\\/g, '/');
+  // NFC only: compatibility forms (fullwidth, ligatures) and ß are distinct
+  // path bytes on disk; folding them (NFKC, ß->ss) invents overlaps between
+  // different files (straße.md vs strasse.md) and blocks valid claims.
+  let s = entry.normalize('NFC').trim().replace(/\\/g, '/');
   if (!s || /[\0-\x1f\x7f]/.test(s) || /[*?[\]{}:]/.test(s)) return null;
   if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
   s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
@@ -45,8 +48,8 @@ function canonicalScopeEntry(entry) {
 /** Comparison key: canonical + case-insensitive (safe across filesystems). */
 function scopeKey(entry) {
   const c = canonicalScopeEntry(entry);
-  // Case-insensitive on every filesystem; ß folds to ss like casefolding.
-  return c === null ? null : c.toLowerCase().replace(/ß/g, 'ss');
+  // Case-insensitive on every filesystem; no ß->ss fold (see above).
+  return c === null ? null : c.toLowerCase();
 }
 
 function scopeKeys(scope) {
@@ -66,6 +69,26 @@ function scopeOverlap(a, b) {
   return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
 }
 
+// One timezone-independent RFC3339 parser for every board timestamp. Numeric
+// milliseconds are accepted only for API `now`, never for persisted fields.
+function parseRfc3339(value) {
+  if (typeof value !== 'string') return NaN;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!m) return NaN;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1]
+      || hour > 23 || minute > 59 || second > 59) return NaN;
+  if (m[7] !== 'Z' && (Number(m[7].slice(1, 3)) > 23 || Number(m[7].slice(4, 6)) > 59)) return NaN;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : NaN;
+}
+function parseNow(value) {
+  const time = typeof value === 'number' ? value : parseRfc3339(value);
+  return Number.isFinite(time) && Math.abs(time) <= 8640000000000000 ? time : NaN;
+}
+
 function leaseExpired(task, now) {
   // `review` never expires: it waits on the lead, keeps its scope reserved,
   // and only the lead (confirm/rework/blocked) or its owner moves it on.
@@ -74,8 +97,15 @@ function leaseExpired(task, now) {
   if (!task || task.status === 'review'
     || (!ACTIVE.has(task.status) && task.status !== 'blocked')) return false;
   if (typeof task.leaseUntil !== 'string') return true;
-  const ts = Date.parse(task.leaseUntil);
-  return !Number.isFinite(ts) || ts <= now;
+  const ts = parseRfc3339(task.leaseUntil);
+  const nowMs = parseNow(now);
+  return !Number.isFinite(ts) || !Number.isFinite(nowMs) || ts <= nowMs;
+}
+
+// Review reserves scope until the lead acts. Blocked work keeps its owner
+// but never reserves scope, and conflicts only exist across different owners.
+function reservesScope(task, now) {
+  return Boolean(task && ACTIVE.has(task.status) && task.owner && !leaseExpired(task, now));
 }
 
 function validLeaseMinutes(leaseMinutes) {
@@ -83,11 +113,13 @@ function validLeaseMinutes(leaseMinutes) {
 }
 
 function validNow(now) {
-  return Number.isFinite(now);
+  return Number.isFinite(parseNow(now));
 }
 
 function validateBoard(board, now = Date.now()) {
   const errors = [];
+  if (!validNow(now)) return ['now must be a valid timestamp'];
+  now = parseNow(now);
   if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
     return ['board must have agents[] and tasks[]'];
   }
@@ -112,6 +144,7 @@ function validateBoard(board, now = Date.now()) {
     if (taskIds.has(t.id)) errors.push(`duplicate task: ${t.id}`);
     taskIds.add(t.id);
     if (!STATUSES.includes(t.status)) errors.push(`task ${t.id}: bad status ${t.status}`);
+    if (typeof t.title !== 'string' || !t.title.trim()) errors.push(`task ${t.id}: title must be a non-empty string`);
     // owner: null is the only "no owner" value; active tasks must have one.
     if (t.owner !== null && t.owner !== undefined) {
       if (typeof t.owner !== 'string' || !t.owner.trim()) {
@@ -125,15 +158,20 @@ function validateBoard(board, now = Date.now()) {
     if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) {
       errors.push(`task ${t.id}: ${t.status} task must have owner null, got ${t.owner}`);
     }
-    if ((t.status === 'backlog' || t.status === 'ready') && t.leaseUntil != null) {
+    if ((['backlog', 'ready'].includes(t.status) && t.leaseUntil != null)
+      || (t.status === 'done' && t.leaseUntil !== null)) {
       errors.push(`task ${t.id}: ${t.status} task must have leaseUntil null`);
     }
-    if (ACTIVE.has(t.status) && !Number.isFinite(Date.parse(t.leaseUntil || ''))) {
+    if (ACTIVE.has(t.status) && !Number.isFinite(parseRfc3339(t.leaseUntil))) {
       errors.push(`task ${t.id}: active without valid leaseUntil`);
     }
-    if (t.leaseUntil != null && !Number.isFinite(Date.parse(t.leaseUntil))) {
+    if (t.leaseUntil != null && !Number.isFinite(parseRfc3339(t.leaseUntil))) {
       errors.push(`task ${t.id}: leaseUntil is not a valid date-time`);
     }
+    if (t.claimedAt != null && !Number.isFinite(parseRfc3339(t.claimedAt))) errors.push(`task ${t.id}: invalid claimedAt`);
+    if (t.confirmedAt !== undefined && !Number.isFinite(parseRfc3339(t.confirmedAt))) errors.push(`task ${t.id}: invalid confirmedAt`);
+    if (t.confirmedBy !== undefined && (typeof t.confirmedBy !== 'string' || !AGENT_ID.test(t.confirmedBy))) errors.push(`task ${t.id}: invalid confirmedBy`);
+    if (t.selfConfirmed !== undefined && typeof t.selfConfirmed !== 'boolean') errors.push(`task ${t.id}: selfConfirmed must be a boolean`);
     // scope: non-empty list of canonical repo-relative paths, no duplicates.
     if (!Array.isArray(t.scope) || t.scope.length === 0) {
       errors.push(`task ${t.id}: scope[] required`);
@@ -146,21 +184,79 @@ function validateBoard(board, now = Date.now()) {
         else seen.add(key);
       }
     }
-    if (t.history !== undefined && !Array.isArray(t.history)) errors.push(`task ${t.id}: history must be an array`);
+    if (t.history !== undefined && !Array.isArray(t.history)) {
+      errors.push(`task ${t.id}: history must be an array`);
+    } else if (Array.isArray(t.history)) {
+      let previousAt = -Infinity;
+      for (const h of t.history) {
+        if (!h || typeof h !== 'object' || Array.isArray(h)
+          || !HISTORY_EVENTS.has(h.event) || !agentIds.has(h.by)
+          || !Number.isFinite(parseRfc3339(h.at))) {
+          errors.push(`task ${t.id}: history event must have valid at/by/event`);
+          break;
+        }
+        const at = parseRfc3339(h.at);
+        if (at < previousAt) { errors.push(`task ${t.id}: history events out of order`); break; }
+        previousAt = at;
+      }
+    }
+    if (t.handoff !== undefined && (t.handoff === null || typeof t.handoff !== 'object' || Array.isArray(t.handoff))) {
+      errors.push(`task ${t.id}: handoff must be an object`);
+    } else if (t.handoff !== undefined) {
+      for (const field of ['summary', 'evidence', 'nextStep']) {
+        if (t.handoff[field] !== undefined && typeof t.handoff[field] !== 'string') errors.push(`task ${t.id}: handoff.${field} must be a string`);
+      }
+    }
     if (t.status === 'review' || t.status === 'done') {
       for (const field of ['summary', 'evidence', 'nextStep']) {
-        if (!t.handoff || !String(t.handoff[field] || '').trim()) {
+        if (!t.handoff || typeof t.handoff[field] !== 'string' || !t.handoff[field].trim()) {
           errors.push(`task ${t.id}: handoff.${field} required in ${t.status}`);
         }
       }
     }
-    if (t.status === 'done' && t.confirmedBy !== leadId) {
-      errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+    // Genuine done is only reachable via claim -> review -> confirmDone, so
+    // it always carries its owner and a non-empty history. Ownerless or
+    // history-free done is fabricated state, however valid the handoff.
+    if (t.status === 'done' && !t.owner) errors.push(`task ${t.id}: done without owner (owner is null)`);
+    if (t.status === 'done') {
+      const history = Array.isArray(t.history) ? t.history : [];
+      const final = history[history.length - 1];
+      const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
+      const review = reviewIndex >= 0 ? history[reviewIndex] : null;
+      const claimed = history.slice(0, Math.max(reviewIndex, 0)).some((h) => h
+        && (h.event === 'claim' || h.event === 'reclaim' || h.event === 'claimed')
+        && h.by === t.owner);
+      if (!history.length) errors.push(`task ${t.id}: done without history`);
+      if (!final || final.event !== 'done' || final.by !== leadId
+        || !Number.isFinite(parseRfc3339(final.at))) {
+        errors.push(`task ${t.id}: done history must end with lead confirmation`);
+      }
+      if (!review || review.by !== t.owner || !claimed) {
+        errors.push(`task ${t.id}: done history must show owner claim then review`);
+      }
+      if (history.filter((h) => h && h.event === 'done').length > 1) {
+        errors.push(`task ${t.id}: done history must not have duplicate done events`);
+      }
+      if (reviewIndex >= 0 && reviewIndex !== history.length - 2) {
+        errors.push(`task ${t.id}: done history must not have intervening events between review and done`);
+      }
+      if (t.confirmedBy !== leadId) {
+        errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+      }
+      if (!Number.isFinite(parseRfc3339(t.confirmedAt))
+        || !final || parseRfc3339(t.confirmedAt) !== parseRfc3339(final.at)) {
+        errors.push(`task ${t.id}: confirmedAt must match final done history event`);
+      }
+      if (t.selfConfirmed !== (t.owner === leadId)) {
+        errors.push(`task ${t.id}: selfConfirmed must match owner/team_lead`);
+      }
+    } else if (t.confirmedBy !== undefined || t.confirmedAt !== undefined || t.selfConfirmed !== undefined) {
+      errors.push(`task ${t.id}: confirmation fields are only valid when done`);
     }
   }
   // Scope conflicts count only between live (unexpired) active tasks of
   // different owners; an expired lease no longer blocks anyone.
-  const active = board.tasks.filter((t) => t && ACTIVE.has(t.status) && t.owner && !leaseExpired(t, now));
+  const active = board.tasks.filter((t) => reservesScope(t, now));
   for (let i = 0; i < active.length; i += 1) {
     for (let j = i + 1; j < active.length; j += 1) {
       if (active[i].owner !== active[j].owner && scopeOverlap(active[i].scope, active[j].scope)) {
@@ -185,7 +281,8 @@ function requireAgent(board, agentId) {
 
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
   requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  if (!validNow(now)) throw new Error('now must be a valid timestamp');
+  now = parseNow(now);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   // A pre-existing scope conflict between two other tasks must not deadlock
   // claiming an unrelated ready task; the clash check below still guards
@@ -219,8 +316,8 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   if (ACTIVE.has(task.status) && task.owner !== agentId && !expired) {
     throw new Error(`task ${taskId} already owned by ${task.owner}`);
   }
-  const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
-    && t.owner && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+  const clash = board.tasks.find((t) => reservesScope(t, now) && t.id !== taskId
+    && t.owner !== agentId && scopeOverlap(t.scope, task.scope));
   if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}`);
 
   const previousOwner = reclaim ? task.owner : null;
@@ -236,7 +333,8 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
 
 function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
   requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  if (!validNow(now)) throw new Error('now must be a valid timestamp');
+  now = parseNow(now);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   requireAgent(board, agentId);
   let renewed = 0;
@@ -266,7 +364,8 @@ const TRANSITIONS = {
 
 function transition(board, taskId, agentId, status, handoff, now = Date.now(), leaseMinutes = 120) {
   requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  if (!validNow(now)) throw new Error('now must be a valid timestamp');
+  now = parseNow(now);
   requireAgent(board, agentId);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
@@ -298,7 +397,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   }
   if (status === 'review') {
     for (const field of ['summary', 'evidence', 'nextStep']) {
-      if (!handoff || !String(handoff[field] || '').trim()) {
+      if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff) || typeof handoff[field] !== 'string' || !handoff[field].trim()) {
         throw new Error(`handoff.${field} required before review`);
       }
     }
@@ -308,8 +407,8 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (fromReview && status === 'in_progress') {
     // Rework re-enters active work: it must not collide with a scope that
     // was claimed meanwhile (fail-closed overlap included).
-    const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
-      && t.owner && t.owner !== task.owner && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+    const clash = board.tasks.find((t) => reservesScope(t, now) && t.id !== taskId
+      && t.owner !== task.owner && scopeOverlap(t.scope, task.scope));
     if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}; resolve before rework`);
   }
   if (fromReview && status === 'in_progress' && !validLeaseMinutes(leaseMinutes)) {
@@ -333,7 +432,8 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
     leadId = taskIdOrOpts.by;
     now = taskIdOrOpts.now !== undefined ? taskIdOrOpts.now : Date.now();
   }
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  if (!validNow(now)) throw new Error('now must be a valid timestamp');
+  now = parseNow(now);
   const agent = requireAgent(board, leadId);
   if (agent.role !== 'team_lead') throw new Error(`only the team_lead can confirm done, ${leadId} is ${agent.role}`);
   const task = board.tasks.find((t) => t && t.id === taskId);
@@ -342,7 +442,7 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
   if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to confirm done, got ${task.status}`);
   if (!task.owner) throw new Error(`task ${taskId} has no owner (owner is null); cannot confirm done`);
   for (const field of ['summary', 'evidence', 'nextStep']) {
-    if (!task.handoff || !String(task.handoff[field] || '').trim()) {
+    if (!task.handoff || typeof task.handoff !== 'object' || Array.isArray(task.handoff) || typeof task.handoff[field] !== 'string' || !task.handoff[field].trim()) {
       throw new Error(`handoff.${field} required before done`);
     }
   }
@@ -356,6 +456,6 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
 }
 
 module.exports = {
-  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired,
+  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired, parseRfc3339,
   validateBoard, claimTask, heartbeat, transition, confirmDone,
 };

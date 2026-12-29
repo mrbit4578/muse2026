@@ -1,0 +1,40 @@
+name: team-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Independent: a skip condition on either job leaves the other enforcing
+  # the exact allowlist. Neither job depends on the other's result.
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Workflow and deletion policy
+        run: node team/team-gate.cjs --preflight
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Deletion gate
+        run: node team/team-gate.cjs --preflight
+      - run: node team/team-gate.cjs

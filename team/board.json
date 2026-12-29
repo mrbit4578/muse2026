@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "agents": [
+    {
+      "id": "mese.mrbit",
+      "role": "team_lead"
+    },
+    {
+      "id": "muse.h",
+      "role": "member"
+    },
+    {
+      "id": "muse.sro",
+      "role": "member"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "Điền tên + repo 3 dự án lớn vào registry",
+      "status": "backlog",
+      "owner": null,
+      "leaseUntil": null,
+      "project": "project-1",
+      "scope": [
+        "team/registry.json"
+      ],
+      "acceptance": [
+        "Tên/repo thật do hay hoặc mese.mrbit xác nhận",
+        "CI team-ci xanh"
+      ],
+      "history": []
+    },
+    {
+      "id": "T-002",
+      "title": "Kết nối Muse Network mese.mrbit / Muse.H / Muse.Sro, chạy task thử claim->review->done",
+      "status": "ready",
+      "owner": null,
+      "leaseUntil": null,
+      "project": "project-1",
+      "scope": [
+        "team/board.json"
+      ],
+      "acceptance": [
+        "3 Muse cùng thấy board",
+        "Handoff đủ summary+evidence+nextStep",
+        "Lead confirmDone"
+      ],
+      "history": []
+    },
+    {
+      "id": "T-003",
+      "title": "Bật branch protection main: require team-ci + Code Owners review",
+      "status": "backlog",
+      "owner": null,
+      "leaseUntil": null,
+      "project": "project-1",
+      "scope": [
+        ".github/CODEOWNERS"
+      ],
+      "acceptance": [
+        "PR chạm team/** không merge khi team-ci đỏ",
+        "Ảnh chụp setting hoặc API evidence"
+      ],
+      "history": []
+    }
+  ]
+}

@@ -96,7 +96,8 @@
             ]
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "pattern": "\\S"
           },
           "confirmedBy": {
             "type": "string",
@@ -108,6 +109,46 @@
           },
           "selfConfirmed": {
             "type": "boolean"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "by",
+                "event"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "by": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]+$"
+                },
+                "event": {
+                  "enum": [
+                    "claim",
+                    "reclaim",
+                    "claimed",
+                    "in_progress",
+                    "blocked",
+                    "ready",
+                    "review",
+                    "done"
+                  ]
+                },
+                "previousOwner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[a-z0-9._-]+$"
+                }
+              }
+            }
           }
         },
         "required": [
@@ -116,7 +157,139 @@
           "status",
           "scope"
         ],
-        "type": "object"
+        "type": "object",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "backlog",
+                    "ready",
+                    "done"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "properties": {
+                "leaseUntil": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "done"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "leaseUntil",
+                "owner",
+                "history",
+                "confirmedBy",
+                "confirmedAt",
+                "selfConfirmed"
+              ],
+              "properties": {
+                "owner": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]+$"
+                },
+                "history": {
+                  "type": "array",
+                  "minItems": 3
+                },
+                "confirmedBy": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]+$"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "claimed",
+                    "in_progress",
+                    "review"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "leaseUntil"
+              ],
+              "properties": {
+                "leaseUntil": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "review",
+                    "done"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "handoff"
+              ],
+              "properties": {
+                "handoff": {
+                  "type": "object",
+                  "required": [
+                    "summary",
+                    "evidence",
+                    "nextStep"
+                  ],
+                  "properties": {
+                    "summary": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "evidence": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "nextStep": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "type": "array"
     },
