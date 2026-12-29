@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agents": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "focus": {
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-z0-9._-]+$",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "team_lead",
+              "member"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "note": {
+      "type": "string"
+    },
+    "projects": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9._-]+$",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "owner": {
+            "pattern": "^[a-z0-9._-]+$",
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "rules": {
+      "additionalProperties": false,
+      "properties": {
+        "branchPattern": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "leaseMinutes": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "noClaimNoWork": {
+          "const": true,
+          "type": "boolean"
+        },
+        "productionNeedsOwnerApproval": {
+          "const": true,
+          "type": "boolean"
+        },
+        "secretsInRepo": {
+          "const": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "leaseMinutes",
+        "noClaimNoWork",
+        "productionNeedsOwnerApproval",
+        "secretsInRepo"
+      ],
+      "type": "object"
+    },
+    "teamLead": {
+      "pattern": "^[a-z0-9._-]+$",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "teamLead",
+    "agents",
+    "projects",
+    "rules"
+  ],
+  "title": "Muse team registry",
+  "type": "object"
+}

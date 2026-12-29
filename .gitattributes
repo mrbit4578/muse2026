@@ -1,0 +1,10 @@
+# Enforce deterministic LF line endings across contract, generated schemas,
+# dashboard bundle, trusted harness, and CI workflows (I7 / CRLF robustness).
+/SAFETY-CONTRACT.md text eol=lf
+/.gitattributes text eol=lf
+/.github/** text eol=lf
+/team/** text eol=lf
+/trusted-harness/** text eol=lf
+/tests/team-*.test.cjs text eol=lf
+/public/team.html text eol=lf
+/dist/team.html text eol=lf
