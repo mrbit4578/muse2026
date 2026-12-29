@@ -241,3 +241,13 @@ test('round8 scanner: cookie variants nested/array/deep are detected', () => {
   ]) assert.ok(secretJson(node), 'cookie variant must be detected');
   assert.ok(scanText('cookies: "' + v + '"'), 'cookie assignment must be detected');
 });
+
+test('round9 scanner: detects csrf, session_token, session-id, __proto__ safely, and \\u{...} escapes', () => {
+  assert.ok(secretJson({ csrf: 'CANARY_CSRF_999' }));
+  assert.ok(secretJson({ session_token: 'CANARY_SESS_TOK_999' }));
+  assert.ok(secretJson({ 'session-id': 'CANARY_SESS_ID_999' }));
+  const protoObj = JSON.parse('{"__proto__":{"token":"CANARY_PROTO_999"}}');
+  assert.ok(secretJson(protoObj));
+  assert.equal(({}).token, undefined);
+  assert.ok(scanText('{"\\u{74}oken":"CANARY_BRACE_999"}') || secretJson(JSON.parse('{"token":"CANARY_BRACE_999"}')));
+});

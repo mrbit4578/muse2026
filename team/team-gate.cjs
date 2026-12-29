@@ -73,9 +73,24 @@ function testFileHasActiveTests(filePath, rel) {
     .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1');
   if (!stripped.trim()) return false;
   if (/\b(?:test|it)\.(?:skip|todo)\s*\(/.test(stripped)) return false;
+  if (/\bif\s*\(\s*false\s*\)/.test(stripped)) return false;
+  if (/\b(?:test|it)\s*\([^)]*,\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>\s*\{\s*\}\s*\)/.test(stripped)) return false;
   const matches = stripped.match(/\b(?:test|it)\s*\(/g);
   if (!matches || matches.length === 0) return false;
   return (REQUIRED_MARKERS[rel] || []).every((marker) => stripped.includes(marker));
+}
+function tapOutputOk(output) {
+  if (typeof output !== 'string' || !output.trim()) return false;
+  const norm = output.replace(/\r\n/g, '\n');
+  if (norm.includes('\r')) return false;
+  if (/^Bail out!/m.test(norm)) return false;
+  const plan = /^1\.\.(\d+)$/m.exec(norm);
+  if (!plan || Number(plan[1]) <= 0) return false;
+  const total = Number(plan[1]);
+  const summary = {};
+  for (const m of norm.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm)) summary[m[1]] = Number(m[2]);
+  return summary.tests === total && summary.pass === total && summary.fail === 0
+    && summary.cancelled === 0 && summary.skipped === 0 && summary.todo === 0;
 }
 function independentChecks(root, dashboard) {
   const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
@@ -136,13 +151,11 @@ if (require.main === module) {
       process.stdout.write(output);
       const summary = {};
       for (const m of output.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm)) summary[m[1]] = Number(m[2]);
-      if (result.error || result.status !== 0 || !summary.tests || summary.fail !== 0
-        || summary.cancelled !== 0 || summary.skipped !== 0 || summary.todo !== 0
-        || summary.pass !== summary.tests) process.exitCode = 1;
+      if (result.error || result.status !== 0 || !tapOutputOk(output)) process.exitCode = 1;
     }
   } catch (_) {
     console.error('Team gate: required files, PR base, or gate policy invalid (details withheld)');
     process.exitCode = 1;
   }
 }
-module.exports = { BASELINE, validate, preflight, baseHasDashboard, historyHasDashboard };
+module.exports = { BASELINE, validate, preflight, baseHasDashboard, historyHasDashboard, tapOutputOk };

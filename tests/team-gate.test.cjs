@@ -142,3 +142,32 @@ test('round8 gate: de-wired required tests and one skip fail preflight', () => r
   fs.writeFileSync(boardFile, JSON.stringify(board));
   assert.throws(() => preflight(dir, {}), /live registry invalid/, 'gate independently validates registry/project');
 }));
+
+test('round9 gate: rejects if(false), empty callbacks, symlinks, malformed/CR TAP, accepts CRLF TAP', () => {
+  const { BASELINE, preflight, tapOutputOk } = require('../team/team-gate.cjs');
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'muse-gate-r9-'));
+  try {
+    for (const rel of BASELINE.required) {
+      const dst = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(path.join(root, rel), dst);
+    }
+    const boardTest = path.join(tmp, 'tests/team-board.test.cjs');
+    const orig = fs.readFileSync(boardTest, 'utf8');
+    fs.writeFileSync(boardTest, "const test = require('node:test'); if (false) { test('x', () => { require('node:assert').ok(1); }); }");
+    assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
+    fs.writeFileSync(boardTest, "const test = require('node:test'); test('x', () => {});");
+    assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
+    fs.writeFileSync(boardTest, orig);
+    fs.unlinkSync(boardTest);
+    fs.symlinkSync(path.join(tmp, 'package.json'), boardTest);
+    assert.throws(() => preflight(tmp, {}), /required file missing/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+
+  const goodTap = 'TAP version 13\n1..2\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
+  assert.equal(tapOutputOk(goodTap), true);
+  assert.equal(tapOutputOk(goodTap.replace(/\n/g, '\r\n')), true);
+  assert.equal(tapOutputOk(goodTap + '\r# fail 1\n'), false);
+  assert.equal(tapOutputOk(goodTap + 'Bail out! boom\n'), false);
+  assert.equal(tapOutputOk('TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'), false);
+});

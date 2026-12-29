@@ -421,3 +421,31 @@ test('round8: done history proves claim/review/lead confirmation and metadata', 
     assert.ok(validateBoard(b).length > 0, 'done history mutation must fail');
   }
 });
+
+test('round9: done history rejects duplicate done events and intervening events between review and done', () => {
+  const mkDone = (history) => ({
+    version: 1,
+    agents: [{ id: 'mese.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{
+      id: 'T-1', title: 'Valid title', project: 'p1', status: 'done', owner: 'muse.h',
+      confirmedBy: 'mese.mrbit', confirmedAt: '2026-12-28T00:02:00Z', selfConfirmed: false,
+      leaseUntil: null, scope: ['team/README.md'],
+      handoff: { summary: 's', evidence: 'e', nextStep: 'n' },
+      history,
+    }],
+  });
+  const dupDone = mkDone([
+    { at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'claim' },
+    { at: '2026-12-28T00:01:00Z', by: 'mese.mrbit', event: 'done' },
+    { at: '2026-12-28T00:01:30Z', by: 'muse.h', event: 'review' },
+    { at: '2026-12-28T00:02:00Z', by: 'mese.mrbit', event: 'done' },
+  ]);
+  assert.ok(validateBoard(dupDone).some((e) => e.includes('duplicate done')));
+  const intervening = mkDone([
+    { at: '2026-12-28T00:00:00Z', by: 'muse.h', event: 'claim' },
+    { at: '2026-12-28T00:01:00Z', by: 'muse.h', event: 'review' },
+    { at: '2026-12-28T00:01:30Z', by: 'muse.h', event: 'in_progress' },
+    { at: '2026-12-28T00:02:00Z', by: 'mese.mrbit', event: 'done' },
+  ]);
+  assert.ok(validateBoard(intervening).some((e) => e.includes('intervening')));
+});
