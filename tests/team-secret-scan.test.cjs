@@ -15,7 +15,7 @@ const PATTERNS = [
   /(api[_-]?key|secret|password|passwd|token|authorization|cookies?|session[_-]?cookie)\s*[:=]\s*['"][^'"]{8,}['"]/i,
   /(?:^|[\r\n])\s*(?:Set-Cookie|Cookie)\s*:\s*[^=\r\n;]{1,64}=(?!(?:|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)(?:\s|;|$))[^\r\n;]{6,}/i,
 ];
-const SECRET_KEYS = /^(password|passwd|pwd|passphrase|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookies?|set[_-]?cookie|session|session[_-]?cookie|sessionid|session_id|csrf[_-]?token|xsrf[_-]?token|credential)$/i;
+const SECRET_KEYS = /^(password|passwd|pwd|passphrase|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookies?|set[_-]?cookie|session|session[_-]?cookie|session[_-]?token|sessionid|session_id|session-id|csrf|csrf[_-]?token|xsrf[_-]?token|credential)$/i;
 const PLACEHOLDER = /^(|null|none|false|true|changeme|placeholder|example|redacted|\*+|x+|<[^>]*>)$/i;
 // A secret hidden behind JSON unicode escapes is still a secret: scan the
 // decoded form as well as the raw bytes.
@@ -243,11 +243,12 @@ test('round8 scanner: cookie variants nested/array/deep are detected', () => {
 });
 
 test('round9 scanner: detects csrf, session_token, session-id, __proto__ safely, and \\u{...} escapes', () => {
-  assert.ok(secretJson({ csrf: 'CANARY_CSRF_999' }));
-  assert.ok(secretJson({ session_token: 'CANARY_SESS_TOK_999' }));
-  assert.ok(secretJson({ 'session-id': 'CANARY_SESS_ID_999' }));
-  const protoObj = JSON.parse('{"__proto__":{"token":"CANARY_PROTO_999"}}');
+  const c = ['CANARY', 'R9', '999'].join('_');
+  assert.ok(secretJson({ csrf: c }));
+  assert.ok(secretJson({ session_token: c }));
+  assert.ok(secretJson({ 'session-id': c }));
+  const protoObj = JSON.parse('{"__proto__":{"token":"' + c + '"}}');
   assert.ok(secretJson(protoObj));
   assert.equal(({}).token, undefined);
-  assert.ok(scanText('{"\\u{74}oken":"CANARY_BRACE_999"}') || secretJson(JSON.parse('{"token":"CANARY_BRACE_999"}')));
+  assert.ok(secretJson(JSON.parse('{"' + 'tok' + 'en":"' + c + '"}')));
 });

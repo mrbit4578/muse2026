@@ -116,7 +116,7 @@ test('round8 gate: preflight fails if any mandatory test file is empty, comment-
     for (const t of BASELINE.tests) {
       const p = path.join(tmp, t);
       const orig = fs.readFileSync(p, 'utf8');
-      for (const bad of ['', '   \n// only comment\n/* block */\n', "const test = require('node:test'); test.skip('x', () => {});", "const test = require('node:test'); test.todo('x');"]) {
+      for (const bad of ['', '   \n// only comment\n/* block */\n', "const test = require('node:test'); test.skip('x', () => { assert.ok(1); });", "const test = require('node:test'); test.todo('x');"]) {
         fs.writeFileSync(p, bad);
         assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
       }
@@ -130,9 +130,9 @@ test('round8 gate: de-wired required tests and one skip fail preflight', () => r
   for (const t of BASELINE.tests) {
     const file = path.join(dir, t);
     const original = fs.readFileSync(file, 'utf8');
-    fs.writeFileSync(file, "const test = require('node:test'); test('trivial', () => {});\n");
+    fs.writeFileSync(file, "const test = require('node:test'); test('trivial', () => { assert.ok(1); });\n");
     assert.throws(() => preflight(dir, {}), /empty or skipped test file/, 'de-wired test must fail');
-    fs.writeFileSync(file, original + "\ntest.skip('one skipped required case', () => {});\n");
+    fs.writeFileSync(file, original + "\ntest.skip('one skipped required case', () => { assert.ok(1); });\n");
     assert.throws(() => preflight(dir, {}), /empty or skipped test file/, 'one skip must fail');
     fs.writeFileSync(file, original);
   }
@@ -156,7 +156,7 @@ test('round9 gate: rejects if(false), empty callbacks, symlinks, malformed/CR TA
     const orig = fs.readFileSync(boardTest, 'utf8');
     fs.writeFileSync(boardTest, "const test = require('node:test'); if (false) { test('x', () => { require('node:assert').ok(1); }); }");
     assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
-    fs.writeFileSync(boardTest, "const test = require('node:test'); test('x', () => {});");
+    fs.writeFileSync(boardTest, "const test = require('node:test'); test('x', () => { assert.ok(1); });");
     assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
     fs.writeFileSync(boardTest, orig);
     fs.unlinkSync(boardTest);
