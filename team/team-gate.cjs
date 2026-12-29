@@ -73,7 +73,7 @@ function testFileHasActiveTests(filePath, rel) {
     .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1');
   if (!stripped.trim()) return false;
   if (/(?:^|\n)\s*(?:test|it)\.(?:skip|todo)\s*\(/.test(stripped)) return false;
-  if (/(?:^|\n)\s*if\s*\(\s*false\s*\)/.test(stripped)) return false;
+  if (/(?:^|[\n;])\s*if\s*\(\s*false\s*\)/.test(stripped)) return false;
   const activeOnly = stripped.replace(/\b(?:test|it)\s*\([^)]*,\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>\s*\{\s*\}\s*\)/g, '');
   const matches = activeOnly.match(/\b(?:test|it)\s*\(/g);
   if (!matches || matches.length === 0) return false;

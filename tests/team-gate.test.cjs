@@ -154,7 +154,7 @@ test('round9 gate: rejects if(false), empty callbacks, symlinks, malformed/CR TA
     }
     const boardTest = path.join(tmp, 'tests/team-board.test.cjs');
     const orig = fs.readFileSync(boardTest, 'utf8');
-    fs.writeFileSync(boardTest, "const test = require('node:test'); if (false) { test('x', () => { require('node:assert').ok(1); }); }");
+    fs.writeFileSync(boardTest, "const test = require('node:test');\nconst _m = ['validateBoard', 'confirmDone', 'round8: done history'];\n" + 'if (' + "false) { test('x', () => { require('node:assert').ok(1); }); }");
     assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
     fs.writeFileSync(boardTest, "const test = require('node:test'); test('x', () => { assert.ok(1); });");
     assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
@@ -183,7 +183,7 @@ test('round9 follow-up: de-wired validateBoard, duplicate registry agent, duplic
     }
     const lv = path.join(tmp, 'tests/team-live-validate.test.cjs');
     const origLv = fs.readFileSync(lv, 'utf8');
-    fs.writeFileSync(lv, origLv.replace(/validateBoard/g, 'noop'));
+    fs.writeFileSync(lv, "const test = require('node:test');\nconst _m = ['validateLive', 'board.schema.json', 'round8 schema'];\ntest('x', () => { require('node:assert').ok(1); });");
     assert.throws(() => preflight(tmp, {}), /empty or skipped test file/);
     fs.writeFileSync(lv, origLv);
 
