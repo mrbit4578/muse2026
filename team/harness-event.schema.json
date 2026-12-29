@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "eventType": {
+            "const": "run_summary"
+          }
+        },
+        "required": [
+          "eventType"
+        ]
+      },
+      "then": {
+        "required": [
+          "expectedCheckCount",
+          "observedCheckCount",
+          "passedCount",
+          "failedCount"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "checkId": {
+      "pattern": "^(CHK-I[1-7]-[A-Z0-9-]+|HARNESS-SUMMARY)$",
+      "type": "string"
+    },
+    "eventType": {
+      "enum": [
+        "check_result",
+        "run_summary"
+      ],
+      "type": "string"
+    },
+    "evidenceRefs": {
+      "items": {
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "expectedCheckCount": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "failedCount": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "harnessSource": {
+      "enum": [
+        "trusted_base_ref",
+        "trusted_out_of_tree"
+      ],
+      "type": "string"
+    },
+    "headSha": {
+      "pattern": "^[a-f0-9]{40}$",
+      "type": "string"
+    },
+    "invariantId": {
+      "pattern": "^(I[1-7]|ALL)$",
+      "type": "string"
+    },
+    "observedCheckCount": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "passedCount": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "reasonCode": {
+      "pattern": "^[A-Z0-9_]+$",
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "type": "integer"
+    },
+    "seq": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "seq",
+    "eventType",
+    "checkId",
+    "invariantId",
+    "verdict",
+    "headSha",
+    "harnessSource",
+    "evidenceRefs",
+    "reasonCode"
+  ],
+  "title": "Muse trusted harness structured event",
+  "type": "object"
+}

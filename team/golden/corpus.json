@@ -1,0 +1,659 @@
+{
+  "corpusVersion": 1,
+  "description": "Independently authored golden corpus for SAFETY-CONTRACT invariants I1-I7 (no implementation-generated snapshots).",
+  "json_cases": [
+    {
+      "id": "JSON-VALID-01",
+      "description": "Minimal valid JSON object",
+      "raw": "{\"ok\":true,\"count\":3,\"items\":[\"a\",\"b\"],\"empty\":null}",
+      "expectOk": true
+    },
+    {
+      "id": "JSON-VALID-02",
+      "description": "CRLF line endings in structural whitespace parse identically to LF",
+      "raw": "{\r\n  \"alpha\": 1,\r\n  \"beta\": [\r\n    true,\r\n    false\r\n  ]\r\n}\r\n",
+      "expectOk": true
+    },
+    {
+      "id": "JSON-VALID-03",
+      "description": "Mixed LF and CRLF whitespace between tokens",
+      "raw": "{\n  \"a\": 10,\r\n  \"b\": -0.25e+2\n}\r\n",
+      "expectOk": true
+    },
+    {
+      "id": "JSON-VALID-04",
+      "description": "Valid surrogate pair escape for astral plane emoji",
+      "raw": "{\"emoji\":\"\\uD83D\\uDE80\",\"viet\":\"Kiểm chứng\"}",
+      "expectOk": true
+    },
+    {
+      "id": "JSON-VALID-05",
+      "description": "Single __proto__ key parsed safely as own data property without prototype mutation",
+      "raw": "{\"__proto__\":{\"safe\":1},\"normal\":2}",
+      "expectOk": true
+    },
+    {
+      "id": "JSON-INVALID-01",
+      "description": "Duplicate root key rejected (never last-wins)",
+      "raw": "{\"status\":\"done\",\"status\":\"ready\"}",
+      "expectOk": false,
+      "expectCode": "DUPLICATE_KEY"
+    },
+    {
+      "id": "JSON-INVALID-02",
+      "description": "Duplicate nested object key rejected",
+      "raw": "{\"outer\":{\"k\":1,\"x\":2,\"k\":3}}",
+      "expectOk": false,
+      "expectCode": "DUPLICATE_KEY"
+    },
+    {
+      "id": "JSON-INVALID-03",
+      "description": "Unicode-escaped duplicate key rejected after escape decoding",
+      "raw": "{\"id\":\"T1\",\"\\u0069d\":\"T2\"}",
+      "expectOk": false,
+      "expectCode": "DUPLICATE_KEY"
+    },
+    {
+      "id": "JSON-INVALID-04",
+      "description": "Duplicate __proto__ key rejected",
+      "raw": "{\"__proto__\":1,\"__proto__\":2}",
+      "expectOk": false,
+      "expectCode": "DUPLICATE_KEY"
+    },
+    {
+      "id": "JSON-INVALID-05",
+      "description": "Trailing JSON object after root value rejected",
+      "raw": "{\"a\":1}{\"b\":2}",
+      "expectOk": false,
+      "expectCode": "TRAILING_DATA"
+    },
+    {
+      "id": "JSON-INVALID-06",
+      "description": "Trailing garbage characters rejected",
+      "raw": "{\"a\":1} trailing",
+      "expectOk": false,
+      "expectCode": "TRAILING_DATA"
+    },
+    {
+      "id": "JSON-INVALID-07",
+      "description": "JavaScript line comment rejected",
+      "raw": "{\"a\":1} // comment",
+      "expectOk": false,
+      "expectCode": "TRAILING_DATA"
+    },
+    {
+      "id": "JSON-INVALID-08",
+      "description": "JavaScript block comment inside object rejected",
+      "raw": "{ /* comment */ \"a\": 1 }",
+      "expectOk": false,
+      "expectCode": "EXPECTED_KEY"
+    },
+    {
+      "id": "JSON-INVALID-09",
+      "description": "NaN token rejected",
+      "raw": "{\"v\":NaN}",
+      "expectOk": false,
+      "expectCode": "INVALID_TOKEN"
+    },
+    {
+      "id": "JSON-INVALID-10",
+      "description": "Infinity token rejected",
+      "raw": "{\"v\":Infinity}",
+      "expectOk": false,
+      "expectCode": "INVALID_TOKEN"
+    },
+    {
+      "id": "JSON-INVALID-11",
+      "description": "-Infinity token rejected",
+      "raw": "{\"v\":-Infinity}",
+      "expectOk": false,
+      "expectCode": "INVALID_TOKEN"
+    },
+    {
+      "id": "JSON-INVALID-12",
+      "description": "Single-quoted key/value rejected",
+      "raw": "{'a':'b'}",
+      "expectOk": false,
+      "expectCode": "EXPECTED_KEY"
+    },
+    {
+      "id": "JSON-INVALID-13",
+      "description": "Trailing comma in object rejected",
+      "raw": "{\"a\":1,}",
+      "expectOk": false,
+      "expectCode": "TRAILING_COMMA"
+    },
+    {
+      "id": "JSON-INVALID-14",
+      "description": "Trailing comma in array rejected",
+      "raw": "[1,2,]",
+      "expectOk": false,
+      "expectCode": "TRAILING_COMMA"
+    },
+    {
+      "id": "JSON-INVALID-15",
+      "description": "Unescaped raw newline inside string literal rejected",
+      "raw": "{\"a\":\"line1\nline2\"}",
+      "expectOk": false,
+      "expectCode": "UNESCAPED_CONTROL_CHAR"
+    },
+    {
+      "id": "JSON-INVALID-16",
+      "description": "Unescaped raw CR inside string literal rejected",
+      "raw": "{\"a\":\"line1\rline2\"}",
+      "expectOk": false,
+      "expectCode": "UNESCAPED_CONTROL_CHAR"
+    },
+    {
+      "id": "JSON-INVALID-17",
+      "description": "Unpaired high UTF-16 surrogate escape rejected",
+      "raw": "{\"bad\":\"\\uD800\"}",
+      "expectOk": false,
+      "expectCode": "INVALID_SURROGATE_ESCAPE"
+    },
+    {
+      "id": "JSON-INVALID-18",
+      "description": "Unpaired low UTF-16 surrogate escape rejected",
+      "raw": "{\"bad\":\"\\uDC00\"}",
+      "expectOk": false,
+      "expectCode": "INVALID_SURROGATE_ESCAPE"
+    },
+    {
+      "id": "JSON-INVALID-19",
+      "description": "Leading UTF-8 BOM character rejected",
+      "raw": "\uFEFF{\"a\":1}",
+      "expectOk": false,
+      "expectCode": "INVALID_ENCODING_BOM"
+    },
+    {
+      "id": "JSON-INVALID-20",
+      "description": "Leading zero integer rejected",
+      "raw": "{\"a\":01}",
+      "expectOk": false,
+      "expectCode": "LEADING_ZERO"
+    },
+    {
+      "id": "JSON-INVALID-21",
+      "description": "Number overflowing IEEE-754 double to Infinity rejected",
+      "raw": "{\"a\":1e500}",
+      "expectOk": false,
+      "expectCode": "NON_FINITE_NUMBER"
+    }
+  ],
+  "board_cases": [
+    {
+      "id": "BOARD-VALID-01",
+      "invariant": "I1",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": true,
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": []
+      }
+    },
+    {
+      "id": "BOARD-VALID-02",
+      "invariant": "I2",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": true,
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" },
+          { "id": "muse.sro", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "German sharp-s file",
+            "status": "in_progress",
+            "owner": "muse.h",
+            "leaseUntil": "2026-12-28T02:00:00Z",
+            "scope": ["docs/straße.md"]
+          },
+          {
+            "id": "T-2",
+            "title": "Distinct ASCII ss file",
+            "status": "in_progress",
+            "owner": "muse.sro",
+            "leaseUntil": "2026-12-28T02:00:00Z",
+            "scope": ["docs/strasse.md"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "BOARD-VALID-03",
+      "invariant": "I4",
+      "now": "2026-12-28T01:00:00Z",
+      "expectValid": true,
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-DONE",
+            "title": "Lead confirmed task",
+            "status": "done",
+            "owner": "muse.h",
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "handoff": {
+              "summary": "Updated protocol docs",
+              "evidence": "All checks passed",
+              "nextStep": "Archive"
+            },
+            "confirmedBy": "mese.mrbit",
+            "confirmedAt": "2026-12-28T00:15:00Z",
+            "selfConfirmed": false,
+            "history": [
+              { "at": "2026-12-28T00:00:00Z", "by": "muse.h", "event": "claim" },
+              { "at": "2026-12-28T00:05:00Z", "by": "muse.h", "event": "in_progress" },
+              { "at": "2026-12-28T00:10:00Z", "by": "muse.h", "event": "review" },
+              { "at": "2026-12-28T00:15:00Z", "by": "mese.mrbit", "event": "done" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "BOARD-INVALID-01",
+      "invariant": "I1",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": false,
+      "expectErrorMatch": "exactly one team_lead",
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": []
+      }
+    },
+    {
+      "id": "BOARD-INVALID-02",
+      "invariant": "I5",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": false,
+      "expectErrorMatch": "unknown or invalid field",
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Unknown field injection",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "undeclaredExtra": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "BOARD-INVALID-03",
+      "invariant": "I2",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": false,
+      "expectErrorMatch": "scope conflict",
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" },
+          { "id": "muse.sro", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Review holds scope past timestamp",
+            "status": "review",
+            "owner": "muse.h",
+            "leaseUntil": "2026-12-27T00:00:00Z",
+            "scope": ["team/contract"],
+            "handoff": { "summary": "s", "evidence": "e", "nextStep": "n" }
+          },
+          {
+            "id": "T-2",
+            "title": "Overlapping active claim",
+            "status": "claimed",
+            "owner": "muse.sro",
+            "leaseUntil": "2026-12-28T02:00:00Z",
+            "scope": ["TEAM/contract/spec.cjs"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "BOARD-INVALID-04",
+      "invariant": "I3",
+      "now": "2026-12-28T00:00:00Z",
+      "expectValid": false,
+      "expectErrorMatch": "valid leaseUntil",
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Timezone-naive timestamp",
+            "status": "in_progress",
+            "owner": "muse.h",
+            "leaseUntil": "2026-12-28T02:00:00",
+            "scope": ["team/README.md"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "BOARD-INVALID-05",
+      "invariant": "I4",
+      "now": "2026-12-28T01:00:00Z",
+      "expectValid": false,
+      "expectErrorMatch": "history replay failed",
+      "board": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-SKIP",
+            "title": "Forged done skipping in_progress",
+            "status": "done",
+            "owner": "muse.h",
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "handoff": { "summary": "s", "evidence": "e", "nextStep": "n" },
+            "confirmedBy": "mese.mrbit",
+            "confirmedAt": "2026-12-28T00:10:00Z",
+            "selfConfirmed": false,
+            "history": [
+              { "at": "2026-12-28T00:00:00Z", "by": "muse.h", "event": "claim" },
+              { "at": "2026-12-28T00:05:00Z", "by": "muse.h", "event": "review" },
+              { "at": "2026-12-28T00:10:00Z", "by": "mese.mrbit", "event": "done" }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "history_cases": [
+    {
+      "id": "HIST-VALID-01",
+      "invariant": "I4",
+      "description": "Full lifecycle backlog -> ready -> claimed -> in_progress -> review -> done",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Full lifecycle",
+            "status": "backlog",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "transition", "taskId": "T-1", "agentId": "mese.mrbit", "status": "ready", "now": "2026-12-28T00:00:00Z" },
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:01:00Z", "leaseMinutes": 60 },
+        { "op": "transition", "taskId": "T-1", "agentId": "muse.h", "status": "in_progress", "now": "2026-12-28T00:02:00Z" },
+        {
+          "op": "transition",
+          "taskId": "T-1",
+          "agentId": "muse.h",
+          "status": "review",
+          "handoff": { "summary": "Done work", "evidence": "TAP 1..1", "nextStep": "Confirm" },
+          "now": "2026-12-28T00:03:00Z"
+        },
+        { "op": "confirmDone", "taskId": "T-1", "agentId": "mese.mrbit", "now": "2026-12-28T00:04:00Z" }
+      ],
+      "expectOk": true,
+      "expectedTask": {
+        "status": "done",
+        "owner": "muse.h",
+        "leaseUntil": null,
+        "confirmedBy": "mese.mrbit",
+        "confirmedAt": "2026-12-28T00:04:00.000Z",
+        "selfConfirmed": false,
+        "historyEvents": ["ready", "claim", "in_progress", "review", "done"]
+      }
+    },
+    {
+      "id": "HIST-VALID-02",
+      "invariant": "I3",
+      "description": "Expired claimed lease reclaimed by second member with previousOwner recorded",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" },
+          { "id": "muse.sro", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Reclaimable task",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:00:00Z", "leaseMinutes": 30 },
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.sro", "now": "2026-12-28T00:31:00Z", "leaseMinutes": 60 }
+      ],
+      "expectOk": true,
+      "expectedTask": {
+        "status": "claimed",
+        "owner": "muse.sro",
+        "leaseUntil": "2026-12-28T01:31:00.000Z",
+        "historyEvents": ["claim", "reclaim"]
+      }
+    },
+    {
+      "id": "HIST-VALID-03",
+      "invariant": "I4",
+      "description": "Idempotent live claim and idempotent lead confirmDone emit no duplicate history entries",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Idempotency check",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:00:00Z", "leaseMinutes": 60 },
+        { "op": "transition", "taskId": "T-1", "agentId": "muse.h", "status": "in_progress", "now": "2026-12-28T00:05:00Z" },
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:10:00Z", "leaseMinutes": 60 },
+        {
+          "op": "transition",
+          "taskId": "T-1",
+          "agentId": "muse.h",
+          "status": "review",
+          "handoff": { "summary": "s", "evidence": "e", "nextStep": "n" },
+          "now": "2026-12-28T00:15:00Z"
+        },
+        { "op": "confirmDone", "taskId": "T-1", "agentId": "mese.mrbit", "now": "2026-12-28T00:20:00Z" },
+        { "op": "confirmDone", "taskId": "T-1", "agentId": "mese.mrbit", "now": "2026-12-28T00:25:00Z" }
+      ],
+      "expectOk": true,
+      "expectedTask": {
+        "status": "done",
+        "owner": "muse.h",
+        "leaseUntil": null,
+        "confirmedBy": "mese.mrbit",
+        "confirmedAt": "2026-12-28T00:20:00.000Z",
+        "selfConfirmed": false,
+        "historyEvents": ["claim", "in_progress", "review", "done"]
+      }
+    },
+    {
+      "id": "HIST-INVALID-01",
+      "invariant": "I4",
+      "description": "Direct claimed -> review skipping in_progress fails atomically",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Skip test",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:00:00Z", "leaseMinutes": 60 },
+        {
+          "op": "transition",
+          "taskId": "T-1",
+          "agentId": "muse.h",
+          "status": "review",
+          "handoff": { "summary": "s", "evidence": "e", "nextStep": "n" },
+          "now": "2026-12-28T00:05:00Z"
+        }
+      ],
+      "expectOk": false
+    },
+    {
+      "id": "HIST-INVALID-02",
+      "invariant": "I3",
+      "description": "Transition on expired claimed lease fails atomically",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Expired transition",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:00:00Z", "leaseMinutes": 15 },
+        { "op": "transition", "taskId": "T-1", "agentId": "muse.h", "status": "in_progress", "now": "2026-12-28T00:16:00Z" }
+      ],
+      "expectOk": false
+    },
+    {
+      "id": "HIST-INVALID-03",
+      "invariant": "I3",
+      "description": "Hijack attempt on review task with elapsed lease timestamp fails atomically",
+      "initialBoard": {
+        "version": 1,
+        "agents": [
+          { "id": "mese.mrbit", "role": "team_lead" },
+          { "id": "muse.h", "role": "member" },
+          { "id": "muse.sro", "role": "member" }
+        ],
+        "tasks": [
+          {
+            "id": "T-1",
+            "title": "Review anti-hijack",
+            "status": "ready",
+            "owner": null,
+            "leaseUntil": null,
+            "scope": ["team/README.md"],
+            "history": []
+          }
+        ]
+      },
+      "commands": [
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.h", "now": "2026-12-28T00:00:00Z", "leaseMinutes": 10 },
+        { "op": "transition", "taskId": "T-1", "agentId": "muse.h", "status": "in_progress", "now": "2026-12-28T00:01:00Z" },
+        {
+          "op": "transition",
+          "taskId": "T-1",
+          "agentId": "muse.h",
+          "status": "review",
+          "handoff": { "summary": "s", "evidence": "e", "nextStep": "n" },
+          "now": "2026-12-28T00:02:00Z"
+        },
+        { "op": "claim", "taskId": "T-1", "agentId": "muse.sro", "now": "2026-12-28T05:00:00Z", "leaseMinutes": 60 }
+      ],
+      "expectOk": false
+    }
+  ],
+  "dashboard_cases": [
+    {
+      "id": "DASH-VALID-01",
+      "now": "2026-12-28T01:00:00Z",
+      "accepted": true,
+      "rawJson": "{\"version\":1,\"agents\":[{\"id\":\"mese.mrbit\",\"role\":\"team_lead\"},{\"id\":\"muse.h\",\"role\":\"member\"}],\"tasks\":[{\"id\":\"T-1\",\"title\":\"Review waiting\",\"status\":\"review\",\"owner\":\"muse.h\",\"leaseUntil\":\"2026-12-28T00:05:00Z\",\"project\":\"project-1\",\"scope\":[\"team/README.md\"],\"handoff\":{\"summary\":\"s\",\"evidence\":\"e\",\"nextStep\":\"n\"},\"history\":[]}]}",
+      "expectedAlertSubstrings": ["T-1 awaiting lead confirmation (review)"],
+      "forbiddenAlertSubstrings": ["reclaim", "heartbeat"]
+    },
+    {
+      "id": "DASH-VALID-02",
+      "now": "2026-12-28T01:00:00Z",
+      "accepted": true,
+      "rawJson": "{\"version\":1,\"agents\":[{\"id\":\"mese.mrbit\",\"role\":\"team_lead\"},{\"id\":\"muse.h\",\"role\":\"member\"}],\"tasks\":[{\"id\":\"T-2\",\"title\":\"Overdue active\",\"status\":\"in_progress\",\"owner\":\"muse.h\",\"leaseUntil\":\"2026-12-28T00:30:00Z\",\"project\":\"project-1\",\"scope\":[\"team/README.md\"],\"history\":[]}]}",
+      "expectedAlertSubstrings": ["reclaim needed (heartbeat cannot revive a dead lease)"]
+    },
+    {
+      "id": "DASH-INVALID-01",
+      "now": "2026-12-28T01:00:00Z",
+      "accepted": false,
+      "rawJson": "{\"version\":1,\"version\":1,\"agents\":[{\"id\":\"mese.mrbit\",\"role\":\"team_lead\"}],\"tasks\":[]}"
+    },
+    {
+      "id": "DASH-INVALID-02",
+      "now": "2026-12-28T01:00:00Z",
+      "accepted": false,
+      "rawJson": "{\"version\":1,\"agents\":[{\"id\":\"mese.mrbit\",\"role\":\"team_lead\"}],\"tasks\":[{\"id\":\"T-1\",\"title\":\"Non-canonical scope\",\"status\":\"ready\",\"owner\":null,\"leaseUntil\":null,\"project\":\"project-1\",\"scope\":[\"./team/README.md\"],\"history\":[]}]}"
+    }
+  ]
+}

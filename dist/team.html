@@ -1,0 +1,4350 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Team Supervision Dashboard — Muse 2026</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #182032;
+      --border: #263148;
+      --text: #e6edf7;
+      --muted: #93a4bf;
+      --accent: #60a5fa;
+      --accent-2: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --purple: #a78bfa;
+      --radius: 12px;
+      --font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: radial-gradient(circle at top right, #162038 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent); }
+
+    :focus-visible {
+      outline: 2px solid var(--accent-2);
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge-example {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.12);
+      color: var(--warn);
+    }
+
+    .badge-live-data {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--ok);
+    }
+
+    .badge-lead {
+      border-color: rgba(167, 139, 250, 0.45);
+      background: rgba(167, 139, 250, 0.14);
+      color: var(--purple);
+    }
+
+    .badge-member {
+      border-color: rgba(96, 165, 250, 0.4);
+      background: rgba(96, 165, 250, 0.12);
+      color: var(--accent);
+    }
+
+    .badge-ok {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--ok);
+    }
+
+    .badge-warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.12);
+      color: var(--warn);
+    }
+
+    .badge-danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--danger);
+    }
+
+    .badge-muted {
+      color: var(--muted);
+    }
+
+    section {
+      margin-bottom: 24px;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.08rem;
+      color: var(--text);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 10px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+
+    .stat-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stat-value {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .agents-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .agent-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+    }
+
+    .alerts-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .alert-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.92rem;
+    }
+
+    .alert-warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+    }
+
+    .alert-danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.08);
+    }
+
+    .alert-ok {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.08);
+      color: var(--ok);
+    }
+
+    .tasks-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+
+    .task-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .task-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .task-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .task-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .task-block-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      word-break: break-all;
+    }
+
+    .plain-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.9rem;
+    }
+
+    .handoff-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.86rem;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.86rem;
+      resize: vertical;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+      align-items: center;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-family: var(--font);
+      font-size: 0.9rem;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--text);
+    }
+
+    button.primary {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #ffffff;
+    }
+
+    button:hover {
+      filter: brightness(1.08);
+    }
+
+    .error-banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(248, 113, 113, 0.5);
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--danger);
+      font-size: 0.9rem;
+    }
+
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Team Supervision Dashboard</h1>
+        <p class="subtitle">Read-only board monitor for Muse team coordination (status, leases, scope &amp; alerts)</p>
+      </div>
+      <span id="data-source-badge" class="badge badge-example">Loading board… (not live yet)</span>
+      <span id="last-updated" class="badge">auto-refresh 60s</span>
+    </header>
+
+    <main>
+      <section aria-labelledby="summary-heading">
+        <h2 id="summary-heading">Status Summary</h2>
+        <div id="status-summary" class="stats-grid"></div>
+      </section>
+
+      <section aria-labelledby="alerts-heading">
+        <h2 id="alerts-heading">Supervision Alerts</h2>
+        <ul id="alerts-list" class="alerts-list"></ul>
+      </section>
+
+      <section aria-labelledby="agents-heading">
+        <h2 id="agents-heading">Agents</h2>
+        <div id="agents-list" class="agents-grid"></div>
+      </section>
+
+      <section aria-labelledby="tasks-heading">
+        <h2 id="tasks-heading">Tasks</h2>
+        <div id="tasks-list" class="tasks-grid"></div>
+      </section>
+
+      <section aria-labelledby="loader-heading" class="card">
+        <h2 id="loader-heading">Load Board JSON (Client-Side)</h2>
+        <label for="board-json-input">Paste board JSON to inspect</label>
+        <textarea id="board-json-input" spellcheck="false" placeholder='{"version":1,"agents":[...],"tasks":[...]}'></textarea>
+        <div class="controls-row">
+          <button id="load-board-btn" type="button" class="primary">Load JSON</button>
+          <button id="reset-board-btn" type="button">Reset / Retry Live</button>
+        </div>
+        <div id="loader-error" class="error-banner hidden" role="alert"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+(function () {
+  'use strict';
+  const __modules = Object.create(null);
+  const __cache = Object.create(null);
+  function __define(id, factory) { __modules[id] = factory; }
+  function __require(id) {
+    if (Object.prototype.hasOwnProperty.call(__cache, id)) return __cache[id].exports;
+    if (!Object.prototype.hasOwnProperty.call(__modules, id)) throw new Error("Unknown bundled module: " + id);
+    const mod = { exports: {} };
+    __cache[id] = mod;
+    __modules[id](mod, mod.exports, __require);
+    return mod.exports;
+  }
+
+  __define("__example_board__", function (module) { module.exports = {"agents":[{"id":"mese.mrbit","role":"team_lead"},{"id":"muse.h","role":"member"},{"id":"muse.sro","role":"member"}],"tasks":[{"acceptance":["Checklist đủ mục","Không chứa secret/dữ liệu cá nhân"],"history":[],"id":"T-001","leaseUntil":null,"owner":null,"project":"project-1","scope":["team/ONBOARDING.md"],"status":"ready","title":"Ví dụ: rà soát tài liệu onboarding"}],"version":1}; });
+
+  __define("contract/spec.cjs", function (module, exports, __require) {
+    /**
+     * Single declarative contract specification for Team Muse coordination,
+     * live persistence, dashboard intake, and out-of-tree trusted harness events.
+     *
+     * Pure data + constants only (zero I/O, browser- and Node-safe).
+     * Used both at runtime and by team/codegen/generate.cjs to emit:
+     *  - team/board.schema.json
+     *  - team/registry.schema.json
+     *  - team/harness-event.schema.json
+     *  - team/contract/compiled-validators.gen.cjs
+     */
+
+    const CONTRACT_VERSION = 1;
+
+    const STATUSES = Object.freeze([
+      'backlog',
+      'ready',
+      'claimed',
+      'in_progress',
+      'review',
+      'done',
+      'blocked',
+    ]);
+
+    const DASHBOARD_STATUS_ORDER = Object.freeze([
+      'backlog',
+      'ready',
+      'claimed',
+      'in_progress',
+      'blocked',
+      'review',
+      'done',
+    ]);
+
+    const ACTIVE_STATUSES = Object.freeze(['claimed', 'in_progress', 'review']);
+    const CLAIMABLE_STATUSES = Object.freeze(['ready']);
+    const RECLAIMABLE_STATUSES = Object.freeze(['claimed', 'in_progress']);
+    const HEARTBEAT_STATUSES = Object.freeze(['claimed', 'in_progress', 'blocked']);
+    const LEASE_WATCH_STATUSES = Object.freeze(['claimed', 'in_progress', 'review', 'blocked']);
+    const ROLES = Object.freeze(['team_lead', 'member']);
+
+    const HISTORY_EVENTS = Object.freeze([
+      'claim',
+      'reclaim',
+      'claimed',
+      'in_progress',
+      'blocked',
+      'ready',
+      'review',
+      'done',
+    ]);
+
+    const HANDOFF_REQUIRED_FIELDS = Object.freeze(['summary', 'evidence', 'nextStep']);
+
+    const PATTERNS = Object.freeze({
+      agentId: '^[a-z0-9._-]+$',
+      nonWhitespace: '\\S',
+      sha40: '^[a-f0-9]{40}$',
+      scopeEntry: '^(?!/)(?![A-Za-z]:)(?!.*[*?[\\]{}:])(?!.*(^|/)\\.\\.?(/|$))(?!.*[. ](/|$))\\S.*$',
+      checkId: '^(CHK-I[1-7]-[A-Z0-9-]+|HARNESS-SUMMARY)$',
+      invariantId: '^(I[1-7]|ALL)$',
+    });
+
+    const JSON_LIMITS = Object.freeze({
+      maxBytes: 1048576, // 1 MiB strict boundary cap
+      maxDepth: 32,
+    });
+
+    /**
+     * Unified state-machine transition table (I4).
+     * Both live API calls (claimTask, transition, confirmDone) and history replay
+     * (replayCommands, replayTaskHistory) dispatch exclusively through these rules.
+     */
+    const TRANSITION_TABLE = Object.freeze([
+      Object.freeze({
+        id: 'claim_ready',
+        op: 'claim',
+        event: 'claim',
+        from: Object.freeze(['ready']),
+        to: 'claimed',
+        actor: 'any_agent',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: true,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: true,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: true,
+      }),
+      Object.freeze({
+        id: 'reclaim_expired',
+        op: 'claim',
+        event: 'reclaim',
+        from: Object.freeze(['claimed', 'in_progress']),
+        to: 'claimed',
+        actor: 'any_agent',
+        requiresLiveLease: false,
+        requiresExpiredLease: true,
+        issuesLease: true,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: true,
+        recordsPreviousOwner: true,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: true,
+      }),
+      Object.freeze({
+        id: 'publish_ready',
+        op: 'transition',
+        event: 'ready',
+        from: Object.freeze(['backlog']),
+        to: 'ready',
+        actor: 'team_lead',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: true,
+        clearsOwner: true,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'start_in_progress',
+        op: 'transition',
+        event: 'in_progress',
+        from: Object.freeze(['claimed']),
+        to: 'in_progress',
+        actor: 'owner',
+        requiresLiveLease: true,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'rework_in_progress',
+        op: 'transition',
+        event: 'in_progress',
+        from: Object.freeze(['review']),
+        to: 'in_progress',
+        actor: 'owner_or_lead',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: true,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: true,
+      }),
+      Object.freeze({
+        id: 'block_active',
+        op: 'transition',
+        event: 'blocked',
+        from: Object.freeze(['claimed', 'in_progress']),
+        to: 'blocked',
+        actor: 'owner',
+        requiresLiveLease: true,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'block_review',
+        op: 'transition',
+        event: 'blocked',
+        from: Object.freeze(['review']),
+        to: 'blocked',
+        actor: 'owner_or_lead',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'release_active',
+        op: 'transition',
+        event: 'ready',
+        from: Object.freeze(['claimed', 'in_progress']),
+        to: 'ready',
+        actor: 'owner_or_lead_if_expired',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: true,
+        clearsOwner: true,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'release_blocked',
+        op: 'transition',
+        event: 'ready',
+        from: Object.freeze(['blocked']),
+        to: 'ready',
+        actor: 'owner_or_lead_any',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: true,
+        clearsOwner: true,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: false,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'submit_review',
+        op: 'transition',
+        event: 'review',
+        from: Object.freeze(['in_progress']),
+        to: 'review',
+        actor: 'owner',
+        requiresLiveLease: true,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: false,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: true,
+        setsConfirmation: false,
+        checksScopeClash: false,
+      }),
+      Object.freeze({
+        id: 'confirm_done',
+        op: 'confirmDone',
+        event: 'done',
+        from: Object.freeze(['review']),
+        to: 'done',
+        actor: 'team_lead',
+        requiresLiveLease: false,
+        requiresExpiredLease: false,
+        issuesLease: false,
+        clearsLease: true,
+        clearsOwner: false,
+        setsOwnerToActor: false,
+        recordsPreviousOwner: false,
+        requiresHandoff: true,
+        setsConfirmation: true,
+        checksScopeClash: false,
+      }),
+    ]);
+
+    const TRANSITIONS_BY_FROM = (() => {
+      const map = {};
+      for (const s of STATUSES) map[s] = [];
+      for (const rule of TRANSITION_TABLE) {
+        if (rule.op !== 'transition') continue;
+        for (const from of rule.from) {
+          if (!map[from].includes(rule.to)) map[from].push(rule.to);
+        }
+      }
+      for (const s of STATUSES) Object.freeze(map[s]);
+      return Object.freeze(map);
+    })();
+
+    /**
+     * Shared secret detection rules (I6) — single source of truth across core,
+     * gate, secret-scan tests, dashboard intake, and trusted harness.
+     */
+    const SECRET_TEXT_PATTERN_SPECS = Object.freeze([
+      Object.freeze({ id: 'SK_KEY', source: '(?<![A-Za-z0-9])sk-(?:ant-|muse-)?[A-Za-z0-9_-]{16,}', flags: '' }),
+      Object.freeze({ id: 'GITHUB_PAT', source: 'github_pat_[A-Za-z0-9_]{20,}', flags: '' }),
+      Object.freeze({ id: 'GITHUB_TOKEN', source: 'gh[pousr]_[A-Za-z0-9]{20,}', flags: '' }),
+      Object.freeze({ id: 'AWS_AKIA', source: 'AKIA[0-9A-Z]{16}', flags: '' }),
+      Object.freeze({ id: 'GCP_AIZA', source: 'AIza[0-9A-Za-z_-]{30,}', flags: '' }),
+      Object.freeze({ id: 'SLACK_XOX', source: 'xox[baprs]-[A-Za-z0-9-]{10,}', flags: '' }),
+      Object.freeze({ id: 'PEM_PRIVATE_KEY', source: '-----BEGIN [A-Z ]*PRIVATE KEY-----', flags: '' }),
+      Object.freeze({ id: 'BEARER_TOKEN', source: 'Bearer\\s+[A-Za-z0-9._-]{20,}', flags: '' }),
+      Object.freeze({
+        id: 'INLINE_SECRET_ASSIGN',
+        source: '(?:api[_-]?key|secret|password|passwd|pwd|passphrase|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|client[_-]?secret|private[_-]?key|authorization|cookies?|session[_-]?cookie|session[_-]?token|session[-_]?id|csrf[_-]?token|xsrf[_-]?token)\\s*[:=]\\s*[\'"][^\'"]{6,}[\'"]',
+        flags: 'i',
+      }),
+      Object.freeze({
+        id: 'COOKIE_HEADER',
+        source: '(?:^|[\\r\\n])\\s*(?:Set-Cookie|Cookie)\\s*:\\s*[^=\\r\\n;]{1,64}=(?!(?:|null|none|false|true|changeme|placeholder|example|redacted|\\*+|x+|<[^>]*>)(?:\\s|;|$))[^\\r\\n;]{6,}',
+        flags: 'i',
+      }),
+      Object.freeze({
+        id: 'CANARY_SECRET',
+        source: 'CANARY_SECRET_[A-Za-z0-9_-]{6,}',
+        flags: '',
+      }),
+    ]);
+
+    const SECRET_KEY_REGEX_SOURCE = '^(password|passwd|pwd|passphrase|tokens?|access[_-]?tokens?|refresh[_-]?tokens?|api[_-]?key|secret|client[_-]?secret|authorization|private[_-]?key|cookies?|set[_-]?cookie|session|session[_-]?cookie|session[_-]?token|sessionid|session_id|session-id|csrf|csrf[_-]?token|xsrf[_-]?token|credentials?)$';
+    const PLACEHOLDER_REGEX_SOURCE = '^(|null|none|false|true|changeme|placeholder|example|redacted|\\*+|x+|<[^>]*>)$';
+
+    /**
+     * Closed contract object definitions (I5).
+     * Codegen compiles these into both Draft 2020-12 JSON Schemas and direct
+     * JavaScript structural validators with additionalProperties: false.
+     */
+    const ENTITY_SPECS = Object.freeze({
+      boardAgent: Object.freeze({
+        closed: true,
+        required: Object.freeze(['id', 'role']),
+        fields: Object.freeze({
+          id: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          role: Object.freeze({ type: 'string', enum: ROLES }),
+        }),
+      }),
+      handoff: Object.freeze({
+        closed: true,
+        required: Object.freeze([]),
+        fields: Object.freeze({
+          summary: Object.freeze({ type: 'string' }),
+          evidence: Object.freeze({ type: 'string' }),
+          nextStep: Object.freeze({ type: 'string' }),
+          by: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          at: Object.freeze({ type: 'string', format: 'date-time' }),
+        }),
+      }),
+      historyEvent: Object.freeze({
+        closed: true,
+        required: Object.freeze(['at', 'by', 'event']),
+        fields: Object.freeze({
+          at: Object.freeze({ type: 'string', format: 'date-time' }),
+          by: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          event: Object.freeze({ type: 'string', enum: HISTORY_EVENTS }),
+          previousOwner: Object.freeze({ type: ['string', 'null'], pattern: PATTERNS.agentId }),
+        }),
+      }),
+      boardTask: Object.freeze({
+        closed: true,
+        required: Object.freeze(['id', 'title', 'status', 'scope']),
+        fields: Object.freeze({
+          id: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          title: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          status: Object.freeze({ type: 'string', enum: STATUSES }),
+          scope: Object.freeze({
+            type: 'array',
+            minItems: 1,
+            uniqueItems: true,
+            items: Object.freeze({ type: 'string', minLength: 1, pattern: PATTERNS.scopeEntry }),
+          }),
+          owner: Object.freeze({ type: ['string', 'null'], pattern: PATTERNS.agentId }),
+          project: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          acceptance: Object.freeze({
+            type: 'array',
+            items: Object.freeze({ type: 'string' }),
+          }),
+          history: Object.freeze({
+            type: 'array',
+            itemsRef: 'historyEvent',
+          }),
+          claimedAt: Object.freeze({ type: ['string', 'null'], format: 'date-time' }),
+          leaseUntil: Object.freeze({ type: ['string', 'null'], format: 'date-time' }),
+          handoff: Object.freeze({ ref: 'handoff' }),
+          confirmedBy: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          confirmedAt: Object.freeze({ type: 'string', format: 'date-time' }),
+          selfConfirmed: Object.freeze({ type: 'boolean' }),
+        }),
+      }),
+      board: Object.freeze({
+        title: 'Muse team board',
+        closed: true,
+        required: Object.freeze(['agents', 'tasks']),
+        fields: Object.freeze({
+          version: Object.freeze({ type: 'integer', constVal: CONTRACT_VERSION }),
+          agents: Object.freeze({ type: 'array', minItems: 1, itemsRef: 'boardAgent' }),
+          tasks: Object.freeze({ type: 'array', itemsRef: 'boardTask' }),
+        }),
+      }),
+      registryAgent: Object.freeze({
+        closed: true,
+        required: Object.freeze(['id', 'role']),
+        fields: Object.freeze({
+          id: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          role: Object.freeze({ type: 'string', enum: ROLES }),
+          channel: Object.freeze({ type: 'string' }),
+          focus: Object.freeze({ type: 'string' }),
+          active: Object.freeze({ type: 'boolean' }),
+        }),
+      }),
+      registryProject: Object.freeze({
+        closed: true,
+        required: Object.freeze(['id', 'name']),
+        fields: Object.freeze({
+          id: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          name: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          owner: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          repo: Object.freeze({ type: 'string' }),
+        }),
+      }),
+      registryRules: Object.freeze({
+        closed: true,
+        required: Object.freeze(['leaseMinutes', 'noClaimNoWork', 'productionNeedsOwnerApproval', 'secretsInRepo']),
+        fields: Object.freeze({
+          branchPattern: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          leaseMinutes: Object.freeze({ type: 'number', exclusiveMinimum: 0 }),
+          noClaimNoWork: Object.freeze({ type: 'boolean', constVal: true }),
+          productionNeedsOwnerApproval: Object.freeze({ type: 'boolean', constVal: true }),
+          secretsInRepo: Object.freeze({ type: 'boolean', constVal: false }),
+        }),
+      }),
+      registry: Object.freeze({
+        title: 'Muse team registry',
+        closed: true,
+        required: Object.freeze(['version', 'teamLead', 'agents', 'projects', 'rules']),
+        fields: Object.freeze({
+          version: Object.freeze({ type: 'integer', constVal: CONTRACT_VERSION }),
+          teamLead: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          agents: Object.freeze({ type: 'array', minItems: 1, itemsRef: 'registryAgent' }),
+          projects: Object.freeze({ type: 'array', minItems: 1, itemsRef: 'registryProject' }),
+          rules: Object.freeze({ ref: 'registryRules' }),
+          note: Object.freeze({ type: 'string' }),
+        }),
+      }),
+      command: Object.freeze({
+        closed: true,
+        required: Object.freeze(['op']),
+        fields: Object.freeze({
+          op: Object.freeze({ type: 'string', enum: Object.freeze(['claim', 'heartbeat', 'transition', 'confirmDone']) }),
+          taskId: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          agentId: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          by: Object.freeze({ type: 'string', pattern: PATTERNS.agentId }),
+          status: Object.freeze({ type: 'string', enum: STATUSES }),
+          handoff: Object.freeze({ ref: 'handoff' }),
+          now: Object.freeze({ type: ['number', 'string'] }),
+          leaseMinutes: Object.freeze({ type: 'number', exclusiveMinimum: 0 }),
+        }),
+      }),
+      harnessEvent: Object.freeze({
+        title: 'Muse trusted harness structured event',
+        closed: true,
+        required: Object.freeze([
+          'schemaVersion',
+          'seq',
+          'eventType',
+          'checkId',
+          'invariantId',
+          'verdict',
+          'headSha',
+          'harnessSource',
+          'evidenceRefs',
+          'reasonCode',
+        ]),
+        fields: Object.freeze({
+          schemaVersion: Object.freeze({ type: 'integer', constVal: CONTRACT_VERSION }),
+          seq: Object.freeze({ type: 'integer', minimum: 1 }),
+          eventType: Object.freeze({ type: 'string', enum: Object.freeze(['check_result', 'run_summary']) }),
+          checkId: Object.freeze({ type: 'string', pattern: PATTERNS.checkId }),
+          invariantId: Object.freeze({ type: 'string', pattern: PATTERNS.invariantId }),
+          verdict: Object.freeze({ type: 'string', enum: Object.freeze(['pass', 'fail']) }),
+          headSha: Object.freeze({ type: 'string', pattern: PATTERNS.sha40 }),
+          harnessSource: Object.freeze({ type: 'string', enum: Object.freeze(['trusted_base_ref', 'trusted_out_of_tree']) }),
+          evidenceRefs: Object.freeze({
+            type: 'array',
+            minItems: 1,
+            items: Object.freeze({ type: 'string', pattern: PATTERNS.nonWhitespace }),
+          }),
+          reasonCode: Object.freeze({ type: 'string', pattern: '^[A-Z0-9_]+$' }),
+          expectedCheckCount: Object.freeze({ type: 'integer', minimum: 1 }),
+          observedCheckCount: Object.freeze({ type: 'integer', minimum: 0 }),
+          passedCount: Object.freeze({ type: 'integer', minimum: 0 }),
+          failedCount: Object.freeze({ type: 'integer', minimum: 0 }),
+        }),
+      }),
+    });
+
+    const HARNESS_PREFLIGHT_CHECKS = Object.freeze([
+      Object.freeze({ checkId: 'CHK-I7-POLICY-MANIFEST', invariantId: 'I7' }),
+      Object.freeze({ checkId: 'CHK-I5-CODEGEN-SYNC', invariantId: 'I5' }),
+      Object.freeze({ checkId: 'CHK-I7-BUNDLE-DETERMINISM', invariantId: 'I7' }),
+      Object.freeze({ checkId: 'CHK-I6-SECRET-SCAN', invariantId: 'I6' }),
+      Object.freeze({ checkId: 'CHK-I1-LIVE-BOARD-REGISTRY', invariantId: 'I1' }),
+    ]);
+
+    const HARNESS_FULL_CHECKS = Object.freeze([
+      ...HARNESS_PREFLIGHT_CHECKS,
+      Object.freeze({ checkId: 'CHK-I2-SCOPE-ISOLATION', invariantId: 'I2' }),
+      Object.freeze({ checkId: 'CHK-I3-LEASE-RFC3339', invariantId: 'I3' }),
+      Object.freeze({ checkId: 'CHK-I4-STATE-REPLAY-ATOMICITY', invariantId: 'I4' }),
+      Object.freeze({ checkId: 'CHK-I5-STRICT-JSON', invariantId: 'I5' }),
+      Object.freeze({ checkId: 'CHK-I6-CANARY-NONLEAK', invariantId: 'I6' }),
+      Object.freeze({ checkId: 'CHK-I7-CANDIDATE-PROPERTY-ORACLE', invariantId: 'I7' }),
+      Object.freeze({ checkId: 'CHK-I7-SUITE-TAP', invariantId: 'I7' }),
+    ]);
+
+    module.exports = {
+      CONTRACT_VERSION,
+      STATUSES,
+      DASHBOARD_STATUS_ORDER,
+      ACTIVE_STATUSES,
+      CLAIMABLE_STATUSES,
+      RECLAIMABLE_STATUSES,
+      HEARTBEAT_STATUSES,
+      LEASE_WATCH_STATUSES,
+      ROLES,
+      HISTORY_EVENTS,
+      HANDOFF_REQUIRED_FIELDS,
+      PATTERNS,
+      JSON_LIMITS,
+      TRANSITION_TABLE,
+      TRANSITIONS_BY_FROM,
+      SECRET_TEXT_PATTERN_SPECS,
+      SECRET_KEY_REGEX_SOURCE,
+      PLACEHOLDER_REGEX_SOURCE,
+      ENTITY_SPECS,
+      HARNESS_PREFLIGHT_CHECKS,
+      HARNESS_FULL_CHECKS,
+    };
+
+  });
+
+  __define("contract/strict-json.cjs", function (module, exports, __require) {
+    /**
+     * Shared Strict-JSON parser, canonical serializer, and structured ContractError
+     * (I5 & I6). Pure ECMAScript (runs identically in Node, browser, and bare V8 vm).
+     *
+     * Rejects:
+     *  - invalid UTF-8 byte sequences (when given Buffer/Uint8Array) and UTF-8 BOM
+     *  - raw or escaped lone UTF-16 surrogates (\uD800..\uDFFF unless valid pair)
+     *  - duplicate keys at any depth (including unicode-escaped keys and __proto__)
+     *  - trailing data/garbage, comments, single quotes, trailing commas, unquoted keys
+     *  - NaN, Infinity, -Infinity, leading +, leading zeros, overflow to non-finite
+     *  - unescaped control characters (<= 0x1F) inside strings
+     *  - byte length > maxBytes or nesting depth > maxDepth
+     *
+     * Never echoes raw input text, keys, or values in error messages.
+     */
+
+    const { JSON_LIMITS } = __require("contract/spec.cjs");
+
+    class ContractError extends Error {
+      constructor(code, category, field, fixedMessage, offset) {
+        super(fixedMessage || `${category}:${code}${field ? '@' + field : ''}`);
+        this.name = 'ContractError';
+        this.ok = false;
+        this.code = code;
+        this.category = category;
+        this.field = field || null;
+        if (typeof offset === 'number') this.offset = offset;
+      }
+
+      toJSON() {
+        return {
+          ok: false,
+          code: this.code,
+          category: this.category,
+          field: this.field,
+          ...(typeof this.offset === 'number' ? { offset: this.offset } : {}),
+        };
+      }
+    }
+
+    function hasLoneSurrogate(str) {
+      for (let i = 0; i < str.length; i += 1) {
+        const code = str.charCodeAt(i);
+        if (code >= 0xD800 && code <= 0xDBFF) {
+          if (i + 1 >= str.length) return true;
+          const low = str.charCodeAt(i + 1);
+          if (low < 0xDC00 || low > 0xDFFF) return true;
+          i += 1;
+        } else if (code >= 0xDC00 && code <= 0xDFFF) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function utf8ByteLength(str) {
+      let bytes = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        const code = str.charCodeAt(i);
+        if (code <= 0x7F) bytes += 1;
+        else if (code <= 0x7FF) bytes += 2;
+        else if (code >= 0xD800 && code <= 0xDBFF) {
+          if (i + 1 < str.length) {
+            const low = str.charCodeAt(i + 1);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+              bytes += 4;
+              i += 1;
+              continue;
+            }
+          }
+          return -1; // lone high surrogate -> invalid UTF-8
+        } else if (code >= 0xDC00 && code <= 0xDFFF) {
+          return -1; // lone low surrogate -> invalid UTF-8
+        } else {
+          bytes += 3;
+        }
+      }
+      return bytes;
+    }
+
+    function decodeStrictUtf8Bytes(bytes, maxBytes) {
+      if (bytes.length > maxBytes) {
+        throw new ContractError('MAX_SIZE_EXCEEDED', 'strict_json', '$', 'JSON payload exceeds maximum byte limit', 0);
+      }
+      if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+        throw new ContractError('INVALID_ENCODING_BOM', 'strict_json', '$', 'UTF-8 BOM is not permitted in strict JSON', 0);
+      }
+      if (typeof TextDecoder !== 'undefined') {
+        let decoder;
+        try {
+          decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+          return decoder.decode(bytes);
+        } catch (_) {
+          throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', 0);
+        }
+      }
+      // Pure ECMAScript fatal UTF-8 decoder fallback (for bare vm contexts without TextDecoder)
+      let out = '';
+      let idx = 0;
+      while (idx < bytes.length) {
+        const b0 = bytes[idx];
+        if (b0 <= 0x7F) {
+          out += String.fromCharCode(b0);
+          idx += 1;
+        } else if ((b0 & 0xE0) === 0xC0) {
+          if (idx + 1 >= bytes.length) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          const b1 = bytes[idx + 1];
+          if ((b1 & 0xC0) !== 0x80) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          const cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+          if (cp < 0x80) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Overlong UTF-8 sequence', idx);
+          out += String.fromCharCode(cp);
+          idx += 2;
+        } else if ((b0 & 0xF0) === 0xE0) {
+          if (idx + 2 >= bytes.length) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          const b1 = bytes[idx + 1];
+          const b2 = bytes[idx + 2];
+          if ((b1 & 0xC0) !== 0x80 || (b2 & 0xC0) !== 0x80) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          const cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+          if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 code point', idx);
+          out += String.fromCharCode(cp);
+          idx += 3;
+        } else if ((b0 & 0xF8) === 0xF0) {
+          if (idx + 3 >= bytes.length) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          const b1 = bytes[idx + 1];
+          const b2 = bytes[idx + 2];
+          const b3 = bytes[idx + 3];
+          if ((b1 & 0xC0) !== 0x80 || (b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80) {
+            throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+          }
+          const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+          if (cp < 0x10000 || cp > 0x10FFFF) throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 code point', idx);
+          const adj = cp - 0x10000;
+          out += String.fromCharCode(0xD800 + (adj >> 10), 0xDC00 + (adj & 0x3FF));
+          idx += 4;
+        } else {
+          throw new ContractError('INVALID_UTF8_ENCODING', 'strict_json', '$', 'Invalid UTF-8 byte sequence', idx);
+        }
+      }
+      return out;
+    }
+
+    function defineOwnField(obj, key, value) {
+      Object.defineProperty(obj, key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+
+    function parseJsonStrict(input, options) {
+      const opts = options || {};
+      const maxBytes = Number.isInteger(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : JSON_LIMITS.maxBytes;
+      const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth > 0 ? opts.maxDepth : JSON_LIMITS.maxDepth;
+
+      let raw;
+      if (typeof input === 'string') {
+        if (input.length > 0 && input.charCodeAt(0) === 0xFEFF) {
+          throw new ContractError('INVALID_ENCODING_BOM', 'strict_json', '$', 'UTF-8 BOM is not permitted in strict JSON', 0);
+        }
+        const byteLen = utf8ByteLength(input);
+        if (byteLen < 0) {
+          throw new ContractError('INVALID_SURROGATE_ENCODING', 'strict_json', '$', 'String contains unpaired UTF-16 surrogate', 0);
+        }
+        if (byteLen > maxBytes) {
+          throw new ContractError('MAX_SIZE_EXCEEDED', 'strict_json', '$', 'JSON payload exceeds maximum byte limit', 0);
+        }
+        raw = input;
+      } else if (input instanceof Uint8Array || (typeof Buffer !== 'undefined' && Buffer.isBuffer(input))) {
+        raw = decodeStrictUtf8Bytes(input, maxBytes);
+      } else {
+        throw new ContractError('INVALID_INPUT_TYPE', 'strict_json', '$', 'Strict JSON input must be a string or UTF-8 byte buffer', 0);
+      }
+
+      let i = 0;
+      const len = raw.length;
+      const fail = (code, msg, at) => {
+        throw new ContractError(code, 'strict_json', '$', msg, typeof at === 'number' ? at : i);
+      };
+
+      const skipWs = () => {
+        while (i < len) {
+          const c = raw.charCodeAt(i);
+          if (c === 0x20 || c === 0x09 || c === 0x0A || c === 0x0D) i += 1;
+          else break;
+        }
+      };
+
+      function parseHex4(pos) {
+        if (pos + 4 > len) fail('INVALID_UNICODE_ESCAPE', 'Incomplete unicode escape in JSON string', pos);
+        let val = 0;
+        for (let k = 0; k < 4; k += 1) {
+          const ch = raw.charCodeAt(pos + k);
+          let digit;
+          if (ch >= 0x30 && ch <= 0x39) digit = ch - 0x30;
+          else if (ch >= 0x41 && ch <= 0x46) digit = ch - 0x41 + 10;
+          else if (ch >= 0x61 && ch <= 0x66) digit = ch - 0x61 + 10;
+          else fail('INVALID_UNICODE_ESCAPE', 'Invalid hex digit in unicode escape', pos + k);
+          val = (val << 4) | digit;
+        }
+        return val;
+      }
+
+      function parseString() {
+        if (raw.charCodeAt(i) !== 0x22) fail('EXPECTED_STRING', 'Expected JSON string opening quote');
+        const start = i;
+        i += 1;
+        let out = '';
+        while (i < len) {
+          const code = raw.charCodeAt(i);
+          if (code === 0x22) {
+            i += 1;
+            return out;
+          }
+          if (code === 0x5C) {
+            if (i + 1 >= len) fail('UNTERMINATED_ESCAPE', 'Unterminated escape sequence in JSON string');
+            const esc = raw.charCodeAt(i + 1);
+            if (esc === 0x22) { out += '"'; i += 2; }
+            else if (esc === 0x5C) { out += '\\'; i += 2; }
+            else if (esc === 0x2F) { out += '/'; i += 2; }
+            else if (esc === 0x62) { out += '\b'; i += 2; }
+            else if (esc === 0x66) { out += '\f'; i += 2; }
+            else if (esc === 0x6E) { out += '\n'; i += 2; }
+            else if (esc === 0x72) { out += '\r'; i += 2; }
+            else if (esc === 0x74) { out += '\t'; i += 2; }
+            else if (esc === 0x75) {
+              const unit = parseHex4(i + 2);
+              if (unit >= 0xD800 && unit <= 0xDBFF) {
+                if (i + 11 >= len || raw.charCodeAt(i + 6) !== 0x5C || raw.charCodeAt(i + 7) !== 0x75) {
+                  fail('INVALID_SURROGATE_ESCAPE', 'Unpaired high surrogate escape in JSON string', i);
+                }
+                const low = parseHex4(i + 8);
+                if (low < 0xDC00 || low > 0xDFFF) {
+                  fail('INVALID_SURROGATE_ESCAPE', 'Invalid low surrogate escape in JSON string', i + 6);
+                }
+                out += String.fromCharCode(unit, low);
+                i += 12;
+              } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+                fail('INVALID_SURROGATE_ESCAPE', 'Unpaired low surrogate escape in JSON string', i);
+              } else {
+                out += String.fromCharCode(unit);
+                i += 6;
+              }
+            } else {
+              fail('INVALID_ESCAPE', 'Invalid escape character in JSON string', i + 1);
+            }
+          } else if (code <= 0x1F) {
+            fail('UNESCAPED_CONTROL_CHAR', 'Unescaped control character in JSON string');
+          } else {
+            out += raw[i];
+            i += 1;
+          }
+        }
+        fail('UNTERMINATED_STRING', 'Unterminated JSON string', start);
+        return out;
+      }
+
+      function parseNumber() {
+        const start = i;
+        if (raw.charCodeAt(i) === 0x2D) i += 1;
+        if (i >= len) fail('INVALID_NUMBER', 'Incomplete JSON number', start);
+        const first = raw.charCodeAt(i);
+        if (first === 0x30) {
+          i += 1;
+          if (i < len) {
+            const next = raw.charCodeAt(i);
+            if (next >= 0x30 && next <= 0x39) fail('LEADING_ZERO', 'Leading zeros are not permitted in strict JSON', start);
+          }
+        } else if (first >= 0x31 && first <= 0x39) {
+          i += 1;
+          while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i += 1;
+        } else {
+          fail('INVALID_TOKEN', 'Unexpected non-JSON token', start);
+        }
+
+        if (i < len && raw.charCodeAt(i) === 0x2E) {
+          i += 1;
+          if (i >= len || raw.charCodeAt(i) < 0x30 || raw.charCodeAt(i) > 0x39) {
+            fail('INVALID_NUMBER', 'Invalid fractional part in JSON number', start);
+          }
+          while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i += 1;
+        }
+
+        if (i < len && (raw.charCodeAt(i) === 0x65 || raw.charCodeAt(i) === 0x45)) {
+          i += 1;
+          if (i < len && (raw.charCodeAt(i) === 0x2B || raw.charCodeAt(i) === 0x2D)) i += 1;
+          if (i >= len || raw.charCodeAt(i) < 0x30 || raw.charCodeAt(i) > 0x39) {
+            fail('INVALID_NUMBER', 'Invalid exponent in JSON number', start);
+          }
+          while (i < len && raw.charCodeAt(i) >= 0x30 && raw.charCodeAt(i) <= 0x39) i += 1;
+        }
+
+        const slice = raw.slice(start, i);
+        const num = Number(slice);
+        if (!Number.isFinite(num)) {
+          fail('NON_FINITE_NUMBER', 'Non-finite number rejected in strict JSON', start);
+        }
+        return num;
+      }
+
+      function parseValue(depth) {
+        skipWs();
+        if (i >= len) fail('UNEXPECTED_EOF', 'Unexpected end of JSON input');
+        const ch = raw.charCodeAt(i);
+
+        if (ch === 0x7B) { // '{'
+          if (depth + 1 > maxDepth) fail('MAX_DEPTH_EXCEEDED', 'JSON nesting exceeds maximum depth');
+          i += 1;
+          const obj = {};
+          const seenKeys = new Set();
+          skipWs();
+          if (i < len && raw.charCodeAt(i) === 0x7D) {
+            i += 1;
+            return obj;
+          }
+          for (;;) {
+            skipWs();
+            if (i >= len || raw.charCodeAt(i) !== 0x22) fail('EXPECTED_KEY', 'Expected double-quoted object key');
+            const keyPos = i;
+            const key = parseString();
+            if (seenKeys.has(key)) {
+              fail('DUPLICATE_KEY', 'Duplicate object key rejected in strict JSON', keyPos);
+            }
+            seenKeys.add(key);
+            skipWs();
+            if (i >= len || raw.charCodeAt(i) !== 0x3A) fail('EXPECTED_COLON', 'Expected colon after object key');
+            i += 1;
+            const val = parseValue(depth + 1);
+            defineOwnField(obj, key, val);
+            skipWs();
+            if (i < len && raw.charCodeAt(i) === 0x2C) {
+              i += 1;
+              skipWs();
+              if (i < len && raw.charCodeAt(i) === 0x7D) fail('TRAILING_COMMA', 'Trailing comma in JSON object');
+              continue;
+            }
+            if (i < len && raw.charCodeAt(i) === 0x7D) {
+              i += 1;
+              return obj;
+            }
+            fail('EXPECTED_COMMA_OR_END', 'Expected comma or closing brace in JSON object');
+          }
+        }
+
+        if (ch === 0x5B) { // '['
+          if (depth + 1 > maxDepth) fail('MAX_DEPTH_EXCEEDED', 'JSON nesting exceeds maximum depth');
+          i += 1;
+          const arr = [];
+          skipWs();
+          if (i < len && raw.charCodeAt(i) === 0x5D) {
+            i += 1;
+            return arr;
+          }
+          for (;;) {
+            arr.push(parseValue(depth + 1));
+            skipWs();
+            if (i < len && raw.charCodeAt(i) === 0x2C) {
+              i += 1;
+              skipWs();
+              if (i < len && raw.charCodeAt(i) === 0x5D) fail('TRAILING_COMMA', 'Trailing comma in JSON array');
+              continue;
+            }
+            if (i < len && raw.charCodeAt(i) === 0x5D) {
+              i += 1;
+              return arr;
+            }
+            fail('EXPECTED_COMMA_OR_END', 'Expected comma or closing bracket in JSON array');
+          }
+        }
+
+        if (ch === 0x22) return parseString();
+        if (raw.startsWith('true', i)) { i += 4; return true; }
+        if (raw.startsWith('false', i)) { i += 5; return false; }
+        if (raw.startsWith('null', i)) { i += 4; return null; }
+        if (ch === 0x2D || (ch >= 0x30 && ch <= 0x39)) return parseNumber();
+
+        fail('INVALID_TOKEN', 'Invalid non-JSON token at boundary');
+        return undefined;
+      }
+
+      const root = parseValue(0);
+      skipWs();
+      if (i !== len) {
+        fail('TRAILING_DATA', 'Trailing non-whitespace data after root JSON value');
+      }
+      return root;
+    }
+
+    function canonicalJson(value, indent) {
+      function normalize(node, depth) {
+        if (depth > JSON_LIMITS.maxDepth + 4) {
+          throw new ContractError('MAX_DEPTH_EXCEEDED', 'strict_json', '$', 'Value nesting exceeds maximum depth');
+        }
+        if (node === null) return null;
+        const t = typeof node;
+        if (t === 'boolean') return node;
+        if (t === 'number') {
+          if (!Number.isFinite(node)) {
+            throw new ContractError('NON_FINITE_NUMBER', 'strict_json', '$', 'Cannot serialize non-finite number');
+          }
+          return Object.is(node, -0) ? 0 : node;
+        }
+        if (t === 'string') {
+          if (hasLoneSurrogate(node)) {
+            throw new ContractError('INVALID_SURROGATE_ENCODING', 'strict_json', '$', 'Cannot serialize unpaired UTF-16 surrogate');
+          }
+          return node;
+        }
+        if (Array.isArray(node)) {
+          return node.map((item) => normalize(item, depth + 1));
+        }
+        if (t === 'object') {
+          const sorted = {};
+          const keys = Object.getOwnPropertyNames(node).sort();
+          for (const k of keys) {
+            if (hasLoneSurrogate(k)) {
+              throw new ContractError('INVALID_SURROGATE_ENCODING', 'strict_json', '$', 'Cannot serialize unpaired UTF-16 surrogate key');
+            }
+            if (node[k] !== undefined) {
+              defineOwnField(sorted, k, normalize(node[k], depth + 1));
+            }
+          }
+          return sorted;
+        }
+        throw new ContractError('UNSUPPORTED_JSON_TYPE', 'strict_json', '$', 'Unsupported value type for strict JSON');
+      }
+
+      const clean = normalize(value, 0);
+      return JSON.stringify(clean, null, indent);
+    }
+
+    function cloneJsonValue(value) {
+      if (value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) return value.map(cloneJsonValue);
+      const copy = {};
+      for (const k of Object.getOwnPropertyNames(value)) {
+        defineOwnField(copy, k, cloneJsonValue(value[k]));
+      }
+      return copy;
+    }
+
+    module.exports = {
+      ContractError,
+      hasLoneSurrogate,
+      utf8ByteLength,
+      defineOwnField,
+      parseJsonStrict,
+      canonicalJson,
+      cloneJsonValue,
+    };
+
+  });
+
+  __define("contract/primitives.cjs", function (module, exports, __require) {
+    /**
+     * Shared pure primitives for RFC3339 timestamps and canonical file scopes
+     * (I2 & I3). Zero dependencies outside spec.cjs; browser-, vm-, and Node-safe.
+     */
+
+    const MAX_DATE_MS = 8640000000000000;
+
+    /**
+     * Canonical form of one scope entry, preserving case for display (I2).
+     * Uses NFC only (no NFKC / no ß->ss fold so distinct files like straße.md
+     * and strasse.md do not false-collide). Rejects empty, control chars,
+     * wildcards/ADS (*?[]{}:), leading /, drive letters, .. segments, and
+     * Windows trailing dot/space per segment.
+     */
+    function canonicalScopeEntry(entry) {
+      if (typeof entry !== 'string') return null;
+      let s = entry.normalize('NFC').trim().replace(/\\/g, '/');
+      if (!s || /[\0-\x1f\x7f]/.test(s) || /[*?[\]{}:]/.test(s)) return null;
+      if (s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
+      s = s.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+      if (!s || s === '.') return null;
+      const rawSegments = s.split('/');
+      if (rawSegments.some((seg) => seg === '..')) return null;
+      const segments = rawSegments.filter((seg) => seg !== '' && seg !== '.');
+      if (segments.length === 0) return null;
+      if (segments.some((seg) => /[. ]$/.test(seg))) return null;
+      return segments.join('/');
+    }
+
+    /** Case-insensitive comparison key on canonical NFC path (I2). */
+    function scopeKey(entry) {
+      const c = canonicalScopeEntry(entry);
+      return c === null ? null : c.toLowerCase();
+    }
+
+    function scopeKeys(scope) {
+      if (!Array.isArray(scope) || scope.length === 0) return null;
+      const keys = scope.map(scopeKey);
+      return keys.includes(null) ? null : keys;
+    }
+
+    /**
+     * Fail-closed scope overlap predicate (I2):
+     * An empty, non-array, or invalid scope overlaps everything (returns true).
+     */
+    function scopeOverlap(a, b) {
+      const keysA = scopeKeys(a);
+      const keysB = scopeKeys(b);
+      if (keysA === null || keysB === null) return true;
+      return keysA.some((p) => keysB.some((q) => p === q || p.startsWith(q + '/') || q.startsWith(p + '/')));
+    }
+
+    /**
+     * Timezone-independent strict RFC3339 date-time parser (I3).
+     * Requires explicit Z or ±HH:MM offset and valid Gregorian leap-year/calendar bounds.
+     */
+    function parseRfc3339(value) {
+      if (typeof value !== 'string') return NaN;
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+      if (!m) return NaN;
+      const year = Number(m[1]);
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      const hour = Number(m[4]);
+      const minute = Number(m[5]);
+      const second = Number(m[6]);
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+      const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      if (
+        month < 1 || month > 12 ||
+        day < 1 || day > days[month - 1] ||
+        hour > 23 || minute > 59 || second > 59
+      ) {
+        return NaN;
+      }
+      const offset = m[7];
+      if (offset !== 'Z') {
+        const offHour = Number(offset.slice(1, 3));
+        const offMin = Number(offset.slice(4, 6));
+        if (offHour > 23 || offMin > 59) return NaN;
+      }
+      const time = Date.parse(value);
+      return Number.isFinite(time) && Math.abs(time) <= MAX_DATE_MS ? time : NaN;
+    }
+
+    function parseNow(value) {
+      const time = typeof value === 'number' ? value : parseRfc3339(value);
+      return Number.isFinite(time) && Math.abs(time) <= MAX_DATE_MS ? time : NaN;
+    }
+
+    function validNow(now) {
+      return Number.isFinite(parseNow(now));
+    }
+
+    function validLeaseMinutes(leaseMinutes) {
+      return typeof leaseMinutes === 'number' && Number.isFinite(leaseMinutes) && leaseMinutes > 0;
+    }
+
+    module.exports = {
+      MAX_DATE_MS,
+      canonicalScopeEntry,
+      scopeKey,
+      scopeKeys,
+      scopeOverlap,
+      parseRfc3339,
+      parseNow,
+      validNow,
+      validLeaseMinutes,
+    };
+
+  });
+
+  __define("contract/secret-scan.cjs", function (module, exports, __require) {
+    /**
+     * Shared Secret Scanner & Safe Label Redactor (I6).
+     * Single source of truth for secret pattern detection, escape decoding,
+     * recursive JSON AST secret inspection (including __proto__ and nested arrays),
+     * and diagnostic redaction. Never echoes or returns matched secret values.
+     */
+
+    const {
+      SECRET_TEXT_PATTERN_SPECS,
+      SECRET_KEY_REGEX_SOURCE,
+      PLACEHOLDER_REGEX_SOURCE,
+    } = __require("contract/spec.cjs");
+    const { parseJsonStrict } = __require("contract/strict-json.cjs");
+
+    const TEXT_PATTERNS = SECRET_TEXT_PATTERN_SPECS.map((entry) => ({
+      id: entry.id,
+      re: new RegExp(entry.source, entry.flags),
+    }));
+    const SECRET_KEY_RE = new RegExp(SECRET_KEY_REGEX_SOURCE, 'i');
+    const PLACEHOLDER_RE = new RegExp(PLACEHOLDER_REGEX_SOURCE, 'i');
+    const SAFE_SHORT_ID_RE = /^[A-Za-z0-9._-]{1,16}$/;
+    const SENSITIVE_HINT_RE = /(?:secret|token|key|pass|pwd|cookie|pat|canary|auth|sess|csrf|xsrf|bearer|cred|akia|aiza)/i;
+
+    function decodeEscapes(str) {
+      if (typeof str !== 'string') return '';
+      return str
+        .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_m, hex) => {
+          const cp = parseInt(hex, 16);
+          return cp <= 0x10FFFF ? String.fromCodePoint(cp) : '';
+        })
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/\\x([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+
+    function scanTextDetailed(text) {
+      if (typeof text !== 'string' || text.length === 0) {
+        return { detected: false, reasonCode: null };
+      }
+      for (const pat of TEXT_PATTERNS) {
+        if (pat.re.test(text)) {
+          return { detected: true, reasonCode: 'TEXT_PATTERN_' + pat.id };
+        }
+      }
+      const decoded = decodeEscapes(text);
+      if (decoded !== text) {
+        for (const pat of TEXT_PATTERNS) {
+          if (pat.re.test(decoded)) {
+            return { detected: true, reasonCode: 'ESCAPED_PATTERN_' + pat.id };
+          }
+        }
+      }
+      return { detected: false, reasonCode: null };
+    }
+
+    function scanText(text) {
+      return scanTextDetailed(text).detected;
+    }
+
+    function scanJsonValueDetailed(rootNode) {
+      const seen = new Set();
+
+      function walk(node, underSensitiveKey) {
+        if (node === null || node === undefined) return null;
+        const t = typeof node;
+        if (t === 'string') {
+          if (underSensitiveKey && !PLACEHOLDER_RE.test(node.trim())) {
+            return { detected: true, reasonCode: 'SENSITIVE_JSON_KEY_STRING' };
+          }
+          const textHit = scanTextDetailed(node);
+          if (textHit.detected) return textHit;
+          return null;
+        }
+        if (t === 'number') {
+          if (underSensitiveKey) {
+            return { detected: true, reasonCode: 'SENSITIVE_JSON_KEY_NUMBER' };
+          }
+          return null;
+        }
+        if (t !== 'object') return null;
+        if (seen.has(node)) return null;
+        seen.add(node);
+
+        if (Array.isArray(node)) {
+          for (let i = 0; i < node.length; i += 1) {
+            const hit = walk(node[i], underSensitiveKey);
+            if (hit) return hit;
+          }
+          return null;
+        }
+
+        // Object.getOwnPropertyNames inspects own '__proto__' property safely as well.
+        const keys = Object.getOwnPropertyNames(node);
+        for (let i = 0; i < keys.length; i += 1) {
+          const k = keys[i];
+          const keyTextHit = scanTextDetailed(k);
+          if (keyTextHit.detected) return keyTextHit;
+          const sensitive = underSensitiveKey || SECRET_KEY_RE.test(k) || SECRET_KEY_RE.test(decodeEscapes(k));
+          const hit = walk(node[k], sensitive);
+          if (hit) return hit;
+        }
+        return null;
+      }
+
+      return walk(rootNode, false) || { detected: false, reasonCode: null };
+    }
+
+    function scanJsonValue(node) {
+      return scanJsonValueDetailed(node).detected;
+    }
+
+    function scanRawContentDetailed(rawTextOrBytes, isJsonFile, options) {
+      let text;
+      if (typeof rawTextOrBytes === 'string') {
+        text = rawTextOrBytes;
+      } else if (rawTextOrBytes instanceof Uint8Array || (typeof Buffer !== 'undefined' && Buffer.isBuffer(rawTextOrBytes))) {
+        try {
+          if (typeof TextDecoder !== 'undefined') {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(rawTextOrBytes);
+          } else {
+            text = String(rawTextOrBytes);
+          }
+        } catch (_) {
+          return { detected: true, reasonCode: 'INVALID_UTF8_FILE' };
+        }
+      } else {
+        return { detected: true, reasonCode: 'INVALID_SCAN_INPUT' };
+      }
+
+      const textHit = scanTextDetailed(text);
+      if (textHit.detected) return textHit;
+
+      if (isJsonFile) {
+        let parsed;
+        try {
+          parsed = parseJsonStrict(rawTextOrBytes, options);
+        } catch (_) {
+          return { detected: true, reasonCode: 'INVALID_STRICT_JSON' };
+        }
+        const astHit = scanJsonValueDetailed(parsed);
+        if (astHit.detected) return astHit;
+      }
+
+      return { detected: false, reasonCode: null };
+    }
+
+    /**
+     * Safe identifier sanitizer for diagnostic messages (I6):
+     * Only short, benign identifier tokens (e.g. 'muse.h', 'ghost', 'T1') pass
+     * through; anything long, non-identifier, secret-shaped, or matching any
+     * sensitive hint is replaced with '[redacted]'.
+     */
+    function safeDiagnosticId(value) {
+      if (typeof value !== 'string') return '[redacted]';
+      if (!SAFE_SHORT_ID_RE.test(value)) return '[redacted]';
+      if (SENSITIVE_HINT_RE.test(value)) return '[redacted]';
+      if (scanText(value)) return '[redacted]';
+      return value;
+    }
+
+    module.exports = {
+      SECRET_KEY_RE,
+      PLACEHOLDER_RE,
+      decodeEscapes,
+      scanTextDetailed,
+      scanText,
+      scanJsonValueDetailed,
+      scanJsonValue,
+      scanRawContentDetailed,
+      safeDiagnosticId,
+    };
+
+  });
+
+  __define("contract/compiled-validators.gen.cjs", function (module, exports, __require) {
+    // @generated by team/codegen/generate.cjs from team/contract/spec.cjs
+    // DO NOT EDIT BY HAND — CI enforces zero regeneration diff (I5).
+    // Direct compiled structural validators: zero runtime generic schema interpreter.
+
+    const { hasLoneSurrogate } = __require("contract/strict-json.cjs");
+    const { canonicalScopeEntry, scopeKey, parseRfc3339 } = __require("contract/primitives.cjs");
+
+    const RE_1 = new RegExp("^[a-z0-9._-]+$", 'u');
+    const RE_2 = new RegExp("\\S", 'u');
+    const RE_3 = new RegExp("^(?!/)(?![A-Za-z]:)(?!.*[*?[\\]{}:])(?!.*(^|/)\\.\\.?(/|$))(?!.*[. ](/|$))\\S.*$", 'u');
+    const RE_4 = new RegExp("^(CHK-I[1-7]-[A-Z0-9-]+|HARNESS-SUMMARY)$", 'u');
+    const RE_5 = new RegExp("^(I[1-7]|ALL)$", 'u');
+    const RE_6 = new RegExp("^[a-f0-9]{40}$", 'u');
+    const RE_7 = new RegExp("^[A-Z0-9_]+$", 'u');
+    const ENUM_1 = new Set(["team_lead","member"]);
+    const ENUM_2 = new Set(["claim","reclaim","claimed","in_progress","blocked","ready","review","done"]);
+    const ENUM_3 = new Set(["backlog","ready","claimed","in_progress","review","done","blocked"]);
+    const ENUM_4 = new Set(["claim","heartbeat","transition","confirmDone"]);
+    const ENUM_5 = new Set(["check_result","run_summary"]);
+    const ENUM_6 = new Set(["pass","fail"]);
+    const ENUM_7 = new Set(["trusted_base_ref","trusted_out_of_tree"]);
+    const KEYS_boardAgent = new Set(["id","role"]);
+    const KEYS_handoff = new Set(["summary","evidence","nextStep","by","at"]);
+    const KEYS_historyEvent = new Set(["at","by","event","previousOwner"]);
+    const KEYS_boardTask = new Set(["id","title","status","scope","owner","project","acceptance","history","claimedAt","leaseUntil","handoff","confirmedBy","confirmedAt","selfConfirmed"]);
+    const KEYS_board = new Set(["version","agents","tasks"]);
+    const KEYS_registryAgent = new Set(["id","role","channel","focus","active"]);
+    const KEYS_registryProject = new Set(["id","name","owner","repo"]);
+    const KEYS_registryRules = new Set(["branchPattern","leaseMinutes","noClaimNoWork","productionNeedsOwnerApproval","secretsInRepo"]);
+    const KEYS_registry = new Set(["version","teamLead","agents","projects","rules","note"]);
+    const KEYS_command = new Set(["op","taskId","agentId","by","status","handoff","now","leaseMinutes"]);
+    const KEYS_harnessEvent = new Set(["schemaVersion","seq","eventType","checkId","invariantId","verdict","headSha","harnessSource","evidenceRefs","reasonCode","expectedCheckCount","observedCheckCount","passedCount","failedCount"]);
+
+    function isPlainObj(v) {
+      return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    }
+    function validStr(v) {
+      return typeof v === 'string' && !hasLoneSurrogate(v);
+    }
+    function fail(code, field) {
+      return { ok: false, code, field };
+    }
+    const OK = Object.freeze({ ok: true, code: 'OK', field: null });
+
+    function validate_boardAgent(value, basePath, opts) {
+      const pathLabel = basePath || "boardAgent";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_boardAgent.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "id") || value["id"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.id');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "role") || value["role"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.role');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "id") && value["id"] !== undefined) {
+        const v_id = value["id"];
+        if (!validStr(v_id)) return fail('WRONG_TYPE', "boardAgent.id");
+        if (!RE_1.test(v_id)) return fail('PATTERN_MISMATCH', "boardAgent.id");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "role") && value["role"] !== undefined) {
+        const v_role = value["role"];
+        if (!validStr(v_role)) return fail('WRONG_TYPE', "boardAgent.role");
+        if (!ENUM_1.has(v_role)) return fail('INVALID_ENUM', "boardAgent.role");
+      }
+      return OK;
+    }
+
+    function validate_handoff(value, basePath, opts) {
+      const pathLabel = basePath || "handoff";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_handoff.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "summary") && value["summary"] !== undefined) {
+        const v_summary = value["summary"];
+        if (!validStr(v_summary)) return fail('WRONG_TYPE', "handoff.summary");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "evidence") && value["evidence"] !== undefined) {
+        const v_evidence = value["evidence"];
+        if (!validStr(v_evidence)) return fail('WRONG_TYPE', "handoff.evidence");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "nextStep") && value["nextStep"] !== undefined) {
+        const v_nextStep = value["nextStep"];
+        if (!validStr(v_nextStep)) return fail('WRONG_TYPE', "handoff.nextStep");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "by") && value["by"] !== undefined) {
+        const v_by = value["by"];
+        if (!validStr(v_by)) return fail('WRONG_TYPE', "handoff.by");
+        if (!RE_1.test(v_by)) return fail('PATTERN_MISMATCH', "handoff.by");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "at") && value["at"] !== undefined) {
+        const v_at = value["at"];
+        if (!validStr(v_at)) return fail('WRONG_TYPE', "handoff.at");
+        if (!Number.isFinite(parseRfc3339(v_at))) return fail('INVALID_RFC3339', "handoff.at");
+      }
+      return OK;
+    }
+
+    function validate_historyEvent(value, basePath, opts) {
+      const pathLabel = basePath || "historyEvent";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_historyEvent.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "at") || value["at"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.at');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "by") || value["by"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.by');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "event") || value["event"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.event');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "at") && value["at"] !== undefined) {
+        const v_at = value["at"];
+        if (!validStr(v_at)) return fail('WRONG_TYPE', "historyEvent.at");
+        if (!Number.isFinite(parseRfc3339(v_at))) return fail('INVALID_RFC3339', "historyEvent.at");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "by") && value["by"] !== undefined) {
+        const v_by = value["by"];
+        if (!validStr(v_by)) return fail('WRONG_TYPE', "historyEvent.by");
+        if (!RE_1.test(v_by)) return fail('PATTERN_MISMATCH', "historyEvent.by");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "event") && value["event"] !== undefined) {
+        const v_event = value["event"];
+        if (!validStr(v_event)) return fail('WRONG_TYPE', "historyEvent.event");
+        if (!ENUM_2.has(v_event)) return fail('INVALID_ENUM', "historyEvent.event");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "previousOwner") && value["previousOwner"] !== undefined) {
+        const v_previousOwner = value["previousOwner"];
+        if (v_previousOwner !== null) {
+          if (!validStr(v_previousOwner)) return fail('WRONG_TYPE', "historyEvent.previousOwner");
+          if (!RE_1.test(v_previousOwner)) return fail('PATTERN_MISMATCH', "historyEvent.previousOwner");
+        }
+      }
+      return OK;
+    }
+
+    function validate_boardTask(value, basePath, opts) {
+      const pathLabel = basePath || "boardTask";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_boardTask.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "id") || value["id"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.id');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "title") || value["title"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.title');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "status") || value["status"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.status');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "scope") || value["scope"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.scope');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "id") && value["id"] !== undefined) {
+        const v_id = value["id"];
+        if (!validStr(v_id)) return fail('WRONG_TYPE', "boardTask.id");
+        if (!RE_2.test(v_id)) return fail('PATTERN_MISMATCH', "boardTask.id");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "title") && value["title"] !== undefined) {
+        const v_title = value["title"];
+        if (!validStr(v_title)) return fail('WRONG_TYPE', "boardTask.title");
+        if (!RE_2.test(v_title)) return fail('PATTERN_MISMATCH', "boardTask.title");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "status") && value["status"] !== undefined) {
+        const v_status = value["status"];
+        if (!validStr(v_status)) return fail('WRONG_TYPE', "boardTask.status");
+        if (!ENUM_3.has(v_status)) return fail('INVALID_ENUM', "boardTask.status");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "scope") && value["scope"] !== undefined) {
+        const v_scope = value["scope"];
+        if (!Array.isArray(v_scope)) return fail('WRONG_TYPE', "boardTask.scope");
+        if (v_scope.length < 1) return fail('MIN_ITEMS', "boardTask.scope");
+        for (let idx = 0; idx < v_scope.length; idx += 1) {
+          const item = v_scope[idx];
+          if (!validStr(item)) return fail('WRONG_TYPE', "boardTask.scope[]");
+          if ([...item].length < 1) return fail('MIN_LENGTH', "boardTask.scope[]");
+          if (canonicalScopeEntry(item) === null) return fail('INVALID_SCOPE_ENTRY', "boardTask.scope[]");
+          if (opts && opts.requireCanonicalScope && (!RE_3.test(item) || canonicalScopeEntry(item) !== item)) {
+            return fail('NON_CANONICAL_SCOPE_ENTRY', "boardTask.scope[]");
+          }
+        }
+        {
+          const seenScope = new Set();
+          for (let idx = 0; idx < v_scope.length; idx += 1) {
+            const sk = scopeKey(v_scope[idx]);
+            if (sk === null) return fail('INVALID_SCOPE_ENTRY', "boardTask.scope[]");
+            if (seenScope.has(sk)) return fail('DUPLICATE_SCOPE_ENTRY', "boardTask.scope");
+            seenScope.add(sk);
+          }
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "owner") && value["owner"] !== undefined) {
+        const v_owner = value["owner"];
+        if (v_owner !== null) {
+          if (!validStr(v_owner)) return fail('WRONG_TYPE', "boardTask.owner");
+          if (!RE_1.test(v_owner)) return fail('PATTERN_MISMATCH', "boardTask.owner");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "project") && value["project"] !== undefined) {
+        const v_project = value["project"];
+        if (!validStr(v_project)) return fail('WRONG_TYPE', "boardTask.project");
+        if (!RE_1.test(v_project)) return fail('PATTERN_MISMATCH', "boardTask.project");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "acceptance") && value["acceptance"] !== undefined) {
+        const v_acceptance = value["acceptance"];
+        if (!Array.isArray(v_acceptance)) return fail('WRONG_TYPE', "boardTask.acceptance");
+        for (let idx = 0; idx < v_acceptance.length; idx += 1) {
+          const item = v_acceptance[idx];
+          if (!validStr(item)) return fail('WRONG_TYPE', "boardTask.acceptance[]");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "history") && value["history"] !== undefined) {
+        const v_history = value["history"];
+        if (!Array.isArray(v_history)) return fail('WRONG_TYPE', "boardTask.history");
+        for (let idx = 0; idx < v_history.length; idx += 1) {
+          const sub = validate_historyEvent(v_history[idx], "boardTask.history[]", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "claimedAt") && value["claimedAt"] !== undefined) {
+        const v_claimedAt = value["claimedAt"];
+        if (v_claimedAt !== null) {
+          if (!validStr(v_claimedAt)) return fail('WRONG_TYPE', "boardTask.claimedAt");
+          if (!Number.isFinite(parseRfc3339(v_claimedAt))) return fail('INVALID_RFC3339', "boardTask.claimedAt");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "leaseUntil") && value["leaseUntil"] !== undefined) {
+        const v_leaseUntil = value["leaseUntil"];
+        if (v_leaseUntil !== null) {
+          if (!validStr(v_leaseUntil)) return fail('WRONG_TYPE', "boardTask.leaseUntil");
+          if (!Number.isFinite(parseRfc3339(v_leaseUntil))) return fail('INVALID_RFC3339', "boardTask.leaseUntil");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "handoff") && value["handoff"] !== undefined) {
+        const v_handoff = value["handoff"];
+        {
+          const sub = validate_handoff(v_handoff, "boardTask.handoff", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "confirmedBy") && value["confirmedBy"] !== undefined) {
+        const v_confirmedBy = value["confirmedBy"];
+        if (!validStr(v_confirmedBy)) return fail('WRONG_TYPE', "boardTask.confirmedBy");
+        if (!RE_1.test(v_confirmedBy)) return fail('PATTERN_MISMATCH', "boardTask.confirmedBy");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "confirmedAt") && value["confirmedAt"] !== undefined) {
+        const v_confirmedAt = value["confirmedAt"];
+        if (!validStr(v_confirmedAt)) return fail('WRONG_TYPE', "boardTask.confirmedAt");
+        if (!Number.isFinite(parseRfc3339(v_confirmedAt))) return fail('INVALID_RFC3339', "boardTask.confirmedAt");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "selfConfirmed") && value["selfConfirmed"] !== undefined) {
+        const v_selfConfirmed = value["selfConfirmed"];
+        if (typeof v_selfConfirmed !== 'boolean') return fail('WRONG_TYPE', "boardTask.selfConfirmed");
+      }
+      return OK;
+    }
+
+    function validate_board(value, basePath, opts) {
+      const pathLabel = basePath || "board";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_board.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "agents") || value["agents"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.agents');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "tasks") || value["tasks"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.tasks');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "version") && value["version"] !== undefined) {
+        const v_version = value["version"];
+        if (typeof v_version !== 'number' || !Number.isInteger(v_version)) return fail('WRONG_TYPE', "board.version");
+        if (v_version !== 1) return fail('CONST_MISMATCH', "board.version");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "agents") && value["agents"] !== undefined) {
+        const v_agents = value["agents"];
+        if (!Array.isArray(v_agents)) return fail('WRONG_TYPE', "board.agents");
+        if (v_agents.length < 1) return fail('MIN_ITEMS', "board.agents");
+        for (let idx = 0; idx < v_agents.length; idx += 1) {
+          const sub = validate_boardAgent(v_agents[idx], "board.agents[]", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "tasks") && value["tasks"] !== undefined) {
+        const v_tasks = value["tasks"];
+        if (!Array.isArray(v_tasks)) return fail('WRONG_TYPE', "board.tasks");
+        for (let idx = 0; idx < v_tasks.length; idx += 1) {
+          const sub = validate_boardTask(v_tasks[idx], "board.tasks[]", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      return OK;
+    }
+
+    function validate_registryAgent(value, basePath, opts) {
+      const pathLabel = basePath || "registryAgent";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_registryAgent.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "id") || value["id"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.id');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "role") || value["role"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.role');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "id") && value["id"] !== undefined) {
+        const v_id = value["id"];
+        if (!validStr(v_id)) return fail('WRONG_TYPE', "registryAgent.id");
+        if (!RE_1.test(v_id)) return fail('PATTERN_MISMATCH', "registryAgent.id");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "role") && value["role"] !== undefined) {
+        const v_role = value["role"];
+        if (!validStr(v_role)) return fail('WRONG_TYPE', "registryAgent.role");
+        if (!ENUM_1.has(v_role)) return fail('INVALID_ENUM', "registryAgent.role");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "channel") && value["channel"] !== undefined) {
+        const v_channel = value["channel"];
+        if (!validStr(v_channel)) return fail('WRONG_TYPE', "registryAgent.channel");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "focus") && value["focus"] !== undefined) {
+        const v_focus = value["focus"];
+        if (!validStr(v_focus)) return fail('WRONG_TYPE', "registryAgent.focus");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "active") && value["active"] !== undefined) {
+        const v_active = value["active"];
+        if (typeof v_active !== 'boolean') return fail('WRONG_TYPE', "registryAgent.active");
+      }
+      return OK;
+    }
+
+    function validate_registryProject(value, basePath, opts) {
+      const pathLabel = basePath || "registryProject";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_registryProject.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "id") || value["id"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.id');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "name") || value["name"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.name');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "id") && value["id"] !== undefined) {
+        const v_id = value["id"];
+        if (!validStr(v_id)) return fail('WRONG_TYPE', "registryProject.id");
+        if (!RE_1.test(v_id)) return fail('PATTERN_MISMATCH', "registryProject.id");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "name") && value["name"] !== undefined) {
+        const v_name = value["name"];
+        if (!validStr(v_name)) return fail('WRONG_TYPE', "registryProject.name");
+        if (!RE_2.test(v_name)) return fail('PATTERN_MISMATCH', "registryProject.name");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "owner") && value["owner"] !== undefined) {
+        const v_owner = value["owner"];
+        if (!validStr(v_owner)) return fail('WRONG_TYPE', "registryProject.owner");
+        if (!RE_1.test(v_owner)) return fail('PATTERN_MISMATCH', "registryProject.owner");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "repo") && value["repo"] !== undefined) {
+        const v_repo = value["repo"];
+        if (!validStr(v_repo)) return fail('WRONG_TYPE', "registryProject.repo");
+      }
+      return OK;
+    }
+
+    function validate_registryRules(value, basePath, opts) {
+      const pathLabel = basePath || "registryRules";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_registryRules.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "leaseMinutes") || value["leaseMinutes"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.leaseMinutes');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "noClaimNoWork") || value["noClaimNoWork"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.noClaimNoWork');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "productionNeedsOwnerApproval") || value["productionNeedsOwnerApproval"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.productionNeedsOwnerApproval');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "secretsInRepo") || value["secretsInRepo"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.secretsInRepo');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "branchPattern") && value["branchPattern"] !== undefined) {
+        const v_branchPattern = value["branchPattern"];
+        if (!validStr(v_branchPattern)) return fail('WRONG_TYPE', "registryRules.branchPattern");
+        if (!RE_2.test(v_branchPattern)) return fail('PATTERN_MISMATCH', "registryRules.branchPattern");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "leaseMinutes") && value["leaseMinutes"] !== undefined) {
+        const v_leaseMinutes = value["leaseMinutes"];
+        if (typeof v_leaseMinutes !== 'number' || !Number.isFinite(v_leaseMinutes)) return fail('WRONG_TYPE', "registryRules.leaseMinutes");
+        if (v_leaseMinutes <= 0) return fail('BELOW_EXCLUSIVE_MIN', "registryRules.leaseMinutes");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "noClaimNoWork") && value["noClaimNoWork"] !== undefined) {
+        const v_noClaimNoWork = value["noClaimNoWork"];
+        if (typeof v_noClaimNoWork !== 'boolean') return fail('WRONG_TYPE', "registryRules.noClaimNoWork");
+        if (v_noClaimNoWork !== true) return fail('CONST_MISMATCH', "registryRules.noClaimNoWork");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "productionNeedsOwnerApproval") && value["productionNeedsOwnerApproval"] !== undefined) {
+        const v_productionNeedsOwnerApproval = value["productionNeedsOwnerApproval"];
+        if (typeof v_productionNeedsOwnerApproval !== 'boolean') return fail('WRONG_TYPE', "registryRules.productionNeedsOwnerApproval");
+        if (v_productionNeedsOwnerApproval !== true) return fail('CONST_MISMATCH', "registryRules.productionNeedsOwnerApproval");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "secretsInRepo") && value["secretsInRepo"] !== undefined) {
+        const v_secretsInRepo = value["secretsInRepo"];
+        if (typeof v_secretsInRepo !== 'boolean') return fail('WRONG_TYPE', "registryRules.secretsInRepo");
+        if (v_secretsInRepo !== false) return fail('CONST_MISMATCH', "registryRules.secretsInRepo");
+      }
+      return OK;
+    }
+
+    function validate_registry(value, basePath, opts) {
+      const pathLabel = basePath || "registry";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_registry.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "version") || value["version"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.version');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "teamLead") || value["teamLead"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.teamLead');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "agents") || value["agents"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.agents');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "projects") || value["projects"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.projects');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "rules") || value["rules"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.rules');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "version") && value["version"] !== undefined) {
+        const v_version = value["version"];
+        if (typeof v_version !== 'number' || !Number.isInteger(v_version)) return fail('WRONG_TYPE', "registry.version");
+        if (v_version !== 1) return fail('CONST_MISMATCH', "registry.version");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "teamLead") && value["teamLead"] !== undefined) {
+        const v_teamLead = value["teamLead"];
+        if (!validStr(v_teamLead)) return fail('WRONG_TYPE', "registry.teamLead");
+        if (!RE_1.test(v_teamLead)) return fail('PATTERN_MISMATCH', "registry.teamLead");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "agents") && value["agents"] !== undefined) {
+        const v_agents = value["agents"];
+        if (!Array.isArray(v_agents)) return fail('WRONG_TYPE', "registry.agents");
+        if (v_agents.length < 1) return fail('MIN_ITEMS', "registry.agents");
+        for (let idx = 0; idx < v_agents.length; idx += 1) {
+          const sub = validate_registryAgent(v_agents[idx], "registry.agents[]", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "projects") && value["projects"] !== undefined) {
+        const v_projects = value["projects"];
+        if (!Array.isArray(v_projects)) return fail('WRONG_TYPE', "registry.projects");
+        if (v_projects.length < 1) return fail('MIN_ITEMS', "registry.projects");
+        for (let idx = 0; idx < v_projects.length; idx += 1) {
+          const sub = validate_registryProject(v_projects[idx], "registry.projects[]", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "rules") && value["rules"] !== undefined) {
+        const v_rules = value["rules"];
+        {
+          const sub = validate_registryRules(v_rules, "registry.rules", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "note") && value["note"] !== undefined) {
+        const v_note = value["note"];
+        if (!validStr(v_note)) return fail('WRONG_TYPE', "registry.note");
+      }
+      return OK;
+    }
+
+    function validate_command(value, basePath, opts) {
+      const pathLabel = basePath || "command";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_command.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "op") || value["op"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.op');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "op") && value["op"] !== undefined) {
+        const v_op = value["op"];
+        if (!validStr(v_op)) return fail('WRONG_TYPE', "command.op");
+        if (!ENUM_4.has(v_op)) return fail('INVALID_ENUM', "command.op");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "taskId") && value["taskId"] !== undefined) {
+        const v_taskId = value["taskId"];
+        if (!validStr(v_taskId)) return fail('WRONG_TYPE', "command.taskId");
+        if (!RE_2.test(v_taskId)) return fail('PATTERN_MISMATCH', "command.taskId");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "agentId") && value["agentId"] !== undefined) {
+        const v_agentId = value["agentId"];
+        if (!validStr(v_agentId)) return fail('WRONG_TYPE', "command.agentId");
+        if (!RE_1.test(v_agentId)) return fail('PATTERN_MISMATCH', "command.agentId");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "by") && value["by"] !== undefined) {
+        const v_by = value["by"];
+        if (!validStr(v_by)) return fail('WRONG_TYPE', "command.by");
+        if (!RE_1.test(v_by)) return fail('PATTERN_MISMATCH', "command.by");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "status") && value["status"] !== undefined) {
+        const v_status = value["status"];
+        if (!validStr(v_status)) return fail('WRONG_TYPE', "command.status");
+        if (!ENUM_3.has(v_status)) return fail('INVALID_ENUM', "command.status");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "handoff") && value["handoff"] !== undefined) {
+        const v_handoff = value["handoff"];
+        {
+          const sub = validate_handoff(v_handoff, "command.handoff", opts);
+          if (!sub.ok) return sub;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "now") && value["now"] !== undefined) {
+        const v_now = value["now"];
+        if (!((typeof v_now === 'number' && Number.isFinite(v_now)) || validStr(v_now))) return fail('WRONG_TYPE', "command.now");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "leaseMinutes") && value["leaseMinutes"] !== undefined) {
+        const v_leaseMinutes = value["leaseMinutes"];
+        if (typeof v_leaseMinutes !== 'number' || !Number.isFinite(v_leaseMinutes)) return fail('WRONG_TYPE', "command.leaseMinutes");
+        if (v_leaseMinutes <= 0) return fail('BELOW_EXCLUSIVE_MIN', "command.leaseMinutes");
+      }
+      return OK;
+    }
+
+    function validate_harnessEvent(value, basePath, opts) {
+      const pathLabel = basePath || "harnessEvent";
+      if (!isPlainObj(value)) return fail('EXPECTED_OBJECT', pathLabel);
+      const ownKeys = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const k = ownKeys[i];
+        if (hasLoneSurrogate(k)) return fail('INVALID_SURROGATE_KEY', pathLabel);
+        if (!KEYS_harnessEvent.has(k)) return fail('UNKNOWN_FIELD', pathLabel);
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "schemaVersion") || value["schemaVersion"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.schemaVersion');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "seq") || value["seq"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.seq');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "eventType") || value["eventType"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.eventType');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "checkId") || value["checkId"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.checkId');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "invariantId") || value["invariantId"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.invariantId');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "verdict") || value["verdict"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.verdict');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "headSha") || value["headSha"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.headSha');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "harnessSource") || value["harnessSource"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.harnessSource');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "evidenceRefs") || value["evidenceRefs"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.evidenceRefs');
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, "reasonCode") || value["reasonCode"] === undefined) {
+        return fail('MISSING_REQUIRED_FIELD', pathLabel + '.reasonCode');
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "schemaVersion") && value["schemaVersion"] !== undefined) {
+        const v_schemaVersion = value["schemaVersion"];
+        if (typeof v_schemaVersion !== 'number' || !Number.isInteger(v_schemaVersion)) return fail('WRONG_TYPE', "harnessEvent.schemaVersion");
+        if (v_schemaVersion !== 1) return fail('CONST_MISMATCH', "harnessEvent.schemaVersion");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "seq") && value["seq"] !== undefined) {
+        const v_seq = value["seq"];
+        if (typeof v_seq !== 'number' || !Number.isInteger(v_seq)) return fail('WRONG_TYPE', "harnessEvent.seq");
+        if (v_seq < 1) return fail('BELOW_MINIMUM', "harnessEvent.seq");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "eventType") && value["eventType"] !== undefined) {
+        const v_eventType = value["eventType"];
+        if (!validStr(v_eventType)) return fail('WRONG_TYPE', "harnessEvent.eventType");
+        if (!ENUM_5.has(v_eventType)) return fail('INVALID_ENUM', "harnessEvent.eventType");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "checkId") && value["checkId"] !== undefined) {
+        const v_checkId = value["checkId"];
+        if (!validStr(v_checkId)) return fail('WRONG_TYPE', "harnessEvent.checkId");
+        if (!RE_4.test(v_checkId)) return fail('PATTERN_MISMATCH', "harnessEvent.checkId");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "invariantId") && value["invariantId"] !== undefined) {
+        const v_invariantId = value["invariantId"];
+        if (!validStr(v_invariantId)) return fail('WRONG_TYPE', "harnessEvent.invariantId");
+        if (!RE_5.test(v_invariantId)) return fail('PATTERN_MISMATCH', "harnessEvent.invariantId");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "verdict") && value["verdict"] !== undefined) {
+        const v_verdict = value["verdict"];
+        if (!validStr(v_verdict)) return fail('WRONG_TYPE', "harnessEvent.verdict");
+        if (!ENUM_6.has(v_verdict)) return fail('INVALID_ENUM', "harnessEvent.verdict");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "headSha") && value["headSha"] !== undefined) {
+        const v_headSha = value["headSha"];
+        if (!validStr(v_headSha)) return fail('WRONG_TYPE', "harnessEvent.headSha");
+        if (!RE_6.test(v_headSha)) return fail('PATTERN_MISMATCH', "harnessEvent.headSha");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "harnessSource") && value["harnessSource"] !== undefined) {
+        const v_harnessSource = value["harnessSource"];
+        if (!validStr(v_harnessSource)) return fail('WRONG_TYPE', "harnessEvent.harnessSource");
+        if (!ENUM_7.has(v_harnessSource)) return fail('INVALID_ENUM', "harnessEvent.harnessSource");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "evidenceRefs") && value["evidenceRefs"] !== undefined) {
+        const v_evidenceRefs = value["evidenceRefs"];
+        if (!Array.isArray(v_evidenceRefs)) return fail('WRONG_TYPE', "harnessEvent.evidenceRefs");
+        if (v_evidenceRefs.length < 1) return fail('MIN_ITEMS', "harnessEvent.evidenceRefs");
+        for (let idx = 0; idx < v_evidenceRefs.length; idx += 1) {
+          const item = v_evidenceRefs[idx];
+          if (!validStr(item)) return fail('WRONG_TYPE', "harnessEvent.evidenceRefs[]");
+          if (!RE_2.test(item)) return fail('PATTERN_MISMATCH', "harnessEvent.evidenceRefs[]");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "reasonCode") && value["reasonCode"] !== undefined) {
+        const v_reasonCode = value["reasonCode"];
+        if (!validStr(v_reasonCode)) return fail('WRONG_TYPE', "harnessEvent.reasonCode");
+        if (!RE_7.test(v_reasonCode)) return fail('PATTERN_MISMATCH', "harnessEvent.reasonCode");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "expectedCheckCount") && value["expectedCheckCount"] !== undefined) {
+        const v_expectedCheckCount = value["expectedCheckCount"];
+        if (typeof v_expectedCheckCount !== 'number' || !Number.isInteger(v_expectedCheckCount)) return fail('WRONG_TYPE', "harnessEvent.expectedCheckCount");
+        if (v_expectedCheckCount < 1) return fail('BELOW_MINIMUM', "harnessEvent.expectedCheckCount");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "observedCheckCount") && value["observedCheckCount"] !== undefined) {
+        const v_observedCheckCount = value["observedCheckCount"];
+        if (typeof v_observedCheckCount !== 'number' || !Number.isInteger(v_observedCheckCount)) return fail('WRONG_TYPE', "harnessEvent.observedCheckCount");
+        if (v_observedCheckCount < 0) return fail('BELOW_MINIMUM', "harnessEvent.observedCheckCount");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "passedCount") && value["passedCount"] !== undefined) {
+        const v_passedCount = value["passedCount"];
+        if (typeof v_passedCount !== 'number' || !Number.isInteger(v_passedCount)) return fail('WRONG_TYPE', "harnessEvent.passedCount");
+        if (v_passedCount < 0) return fail('BELOW_MINIMUM', "harnessEvent.passedCount");
+      }
+      if (Object.prototype.hasOwnProperty.call(value, "failedCount") && value["failedCount"] !== undefined) {
+        const v_failedCount = value["failedCount"];
+        if (typeof v_failedCount !== 'number' || !Number.isInteger(v_failedCount)) return fail('WRONG_TYPE', "harnessEvent.failedCount");
+        if (v_failedCount < 0) return fail('BELOW_MINIMUM', "harnessEvent.failedCount");
+      }
+      if (value.eventType === 'run_summary') {
+        for (const sf of ['expectedCheckCount', 'observedCheckCount', 'passedCount', 'failedCount']) {
+          if (!Object.prototype.hasOwnProperty.call(value, sf) || value[sf] === undefined) {
+            return fail('MISSING_SUMMARY_COUNT', 'harnessEvent.' + sf);
+          }
+        }
+      }
+      return OK;
+    }
+
+    module.exports = {
+      validateBoardStruct: (v, opts) => validate_board(v, 'board', opts),
+      validateBoardTaskStruct: (v, opts) => validate_boardTask(v, 'boardTask', opts),
+      validateHandoffStruct: (v, opts) => validate_handoff(v, 'handoff', opts),
+      validateHistoryEventStruct: (v, opts) => validate_historyEvent(v, 'historyEvent', opts),
+      validateRegistryStruct: (v, opts) => validate_registry(v, 'registry', opts),
+      validateCommandStruct: (v, opts) => validate_command(v, 'command', opts),
+      validateHarnessEventStruct: (v, opts) => validate_harnessEvent(v, 'harnessEvent', opts),
+    };
+
+  });
+
+  __define("contract/index.cjs", function (module, exports, __require) {
+    /**
+     * Shared Team Contract Enforcement Engine (Requirements 2, 3, 4, 5, 6 / I1–I6).
+     * Single source of truth consumed thinly by:
+     *  - team/lib/board.cjs (core board library)
+     *  - team/dashboard/client.cjs -> public/team.html & dist/team.html (dashboard)
+     *  - trusted-harness/run-harness.cjs & verify-events.cjs (authoritative harness)
+     *  - team/team-gate.cjs (local/CI gate wrapper)
+     *
+     * Pure ECMAScript (zero I/O, browser-, vm-, and Node-safe).
+     */
+
+    const spec = __require("contract/spec.cjs");
+    const {
+      ContractError,
+      hasLoneSurrogate,
+      defineOwnField,
+      parseJsonStrict,
+      canonicalJson,
+      cloneJsonValue,
+    } = __require("contract/strict-json.cjs");
+    const {
+      canonicalScopeEntry,
+      scopeKey,
+      scopeKeys,
+      scopeOverlap,
+      parseRfc3339,
+      parseNow,
+      validNow,
+      validLeaseMinutes,
+    } = __require("contract/primitives.cjs");
+    const {
+      scanTextDetailed,
+      scanText,
+      scanJsonValueDetailed,
+      scanJsonValue,
+      scanRawContentDetailed,
+      safeDiagnosticId,
+    } = __require("contract/secret-scan.cjs");
+    const compiled = __require("contract/compiled-validators.gen.cjs");
+
+    const ACTIVE_SET = new Set(spec.ACTIVE_STATUSES);
+    const HEARTBEAT_SET = new Set(spec.HEARTBEAT_STATUSES);
+    const LEASE_WATCH_SET = new Set(spec.LEASE_WATCH_STATUSES);
+    const HISTORY_EVENT_SET = new Set(spec.HISTORY_EVENTS);
+    const AGENT_ID_RE = new RegExp(spec.PATTERNS.agentId, 'u');
+    const LEASE_WARN_MS = 15 * 60 * 1000;
+
+    function isPlainObject(v) {
+      return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    }
+
+    function leaseExpired(task, now) {
+      if (!task || task.status === 'review' || (!ACTIVE_SET.has(task.status) && task.status !== 'blocked')) {
+        return false;
+      }
+      if (typeof task.leaseUntil !== 'string') return true;
+      const ts = parseRfc3339(task.leaseUntil);
+      const nowMs = parseNow(now);
+      return !Number.isFinite(ts) || !Number.isFinite(nowMs) || ts <= nowMs;
+    }
+
+    function reservesScope(task, now) {
+      return Boolean(task && ACTIVE_SET.has(task.status) && task.owner && !leaseExpired(task, now));
+    }
+
+    function requireBoard(board) {
+      if (!isPlainObject(board) || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
+        throw new ContractError('INVALID_BOARD', 'contract', 'board', 'board must have agents[] and tasks[]');
+      }
+    }
+
+    function requireAgent(board, agentId) {
+      if (typeof agentId !== 'string' || !AGENT_ID_RE.test(agentId)) {
+        throw new ContractError('UNKNOWN_AGENT', 'contract', 'agentId', 'unknown agent: ' + safeDiagnosticId(agentId));
+      }
+      const agent = board.agents.find((a) => a && a.id === agentId);
+      if (!agent) {
+        throw new ContractError('UNKNOWN_AGENT', 'contract', 'agentId', 'unknown agent: ' + safeDiagnosticId(agentId));
+      }
+      return agent;
+    }
+
+    function checkValidHandoffFields(handoff, phaseLabel) {
+      if (!isPlainObject(handoff)) {
+        throw new ContractError('INVALID_HANDOFF', 'contract', 'task.handoff', `handoff.summary required before ${phaseLabel}`);
+      }
+      const struct = compiled.validateHandoffStruct(handoff);
+      if (!struct.ok) {
+        throw new ContractError(struct.code, 'contract', struct.field, `handoff invalid (${struct.code})`);
+      }
+      for (const field of spec.HANDOFF_REQUIRED_FIELDS) {
+        if (typeof handoff[field] !== 'string' || !handoff[field].trim()) {
+          throw new ContractError('MISSING_HANDOFF_FIELD', 'contract', `handoff.${field}`, `handoff.${field} required before ${phaseLabel}`);
+        }
+      }
+    }
+
+    /**
+     * Step 1 of Atomic Pipeline: prepareOperation (zero mutation of `board`).
+     */
+    function prepareOperation(board, command, options) {
+      const opts = options || {};
+      requireBoard(board);
+      if (!isPlainObject(command)) {
+        throw new ContractError('INVALID_COMMAND', 'contract', 'command', 'command must be a plain object');
+      }
+
+      // Normalize positional `handoff: null` when not entering review, then enforce compiled command schema
+      const normalizedCmd = {};
+      for (const k of Object.getOwnPropertyNames(command)) {
+        if (k === 'handoff' && command.handoff === null && command.status !== 'review') continue;
+        if (command[k] !== undefined) defineOwnField(normalizedCmd, k, command[k]);
+      }
+      const cmdStruct = compiled.validateCommandStruct(normalizedCmd);
+      if (!cmdStruct.ok) {
+        // Preserve clear human-safe message for known fields while keeping structured code
+        if (cmdStruct.field === 'command.now') {
+          throw new ContractError('INVALID_NOW', 'contract', 'command.now', 'now must be a valid timestamp');
+        }
+        if (cmdStruct.field === 'command.leaseMinutes') {
+          throw new ContractError('INVALID_LEASE_MINUTES', 'contract', 'command.leaseMinutes', 'leaseMinutes must be > 0');
+        }
+        if (cmdStruct.field === 'command.status') {
+          if (command.status === 'done') {
+            throw new ContractError('DONE_REQUIRES_CONFIRM', 'transition', 'command.status', 'done requires lead confirmation via confirmDone() from review');
+          }
+          throw new ContractError('BAD_STATUS', 'contract', 'command.status', 'bad status');
+        }
+        if (cmdStruct.field === 'command.agentId' || cmdStruct.field === 'command.by') {
+          throw new ContractError('UNKNOWN_AGENT', 'contract', 'agentId', 'unknown agent: ' + safeDiagnosticId(command.agentId || command.by));
+        }
+        if (cmdStruct.field && cmdStruct.field.startsWith('handoff')) {
+          throw new ContractError(cmdStruct.code, 'contract', cmdStruct.field, 'handoff.summary required before review');
+        }
+        throw new ContractError(cmdStruct.code, 'contract', cmdStruct.field, `invalid command at ${cmdStruct.field}`);
+      }
+
+      const secretHit = scanJsonValueDetailed(normalizedCmd);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'command', 'secret-like value rejected (content withheld)');
+      }
+
+      const rawNow = command.now !== undefined ? command.now : Date.now();
+      if (!validNow(rawNow)) {
+        throw new ContractError('INVALID_NOW', 'contract', 'command.now', 'now must be a valid timestamp');
+      }
+      const nowMs = parseNow(rawNow);
+      const nowIso = new Date(nowMs).toISOString();
+      const leaseMinutes = command.leaseMinutes !== undefined ? command.leaseMinutes : 120;
+      const op = command.op;
+
+      if (op === 'heartbeat') {
+        if (!validLeaseMinutes(leaseMinutes)) {
+          throw new ContractError('INVALID_LEASE_MINUTES', 'contract', 'command.leaseMinutes', 'leaseMinutes must be > 0');
+        }
+        const agentId = command.agentId !== undefined ? command.agentId : command.by;
+        requireAgent(board, agentId);
+        const nextLeaseIso = new Date(nowMs + leaseMinutes * 60000).toISOString();
+        let renewed = 0;
+        const nextTasks = board.tasks.map((t) => {
+          if (t && HEARTBEAT_SET.has(t.status) && t.owner === agentId && !leaseExpired(t, nowMs)) {
+            const cloned = cloneJsonValue(t);
+            cloned.leaseUntil = nextLeaseIso;
+            renewed += 1;
+            return cloned;
+          }
+          return cloneJsonValue(t);
+        });
+        const candidateBoard = cloneJsonValue(board);
+        candidateBoard.tasks = nextTasks;
+        return {
+          op: 'heartbeat',
+          noop: renewed === 0,
+          renewed,
+          taskIndex: -1,
+          nowMs,
+          candidateBoard,
+          nextTask: null,
+          emittedEvent: null,
+          validated: false,
+        };
+      }
+
+      if (op === 'claim') {
+        if (!validLeaseMinutes(leaseMinutes)) {
+          throw new ContractError('INVALID_LEASE_MINUTES', 'contract', 'command.leaseMinutes', 'leaseMinutes must be > 0');
+        }
+        const taskId = command.taskId;
+        const agentId = command.agentId !== undefined ? command.agentId : command.by;
+        if (!opts.skipPreBoardValidate) {
+          const preErrors = validateBoard(board, nowMs).filter((e) => {
+            const m = /^scope conflict: (.+) vs (.+)$/.exec(e);
+            return !m || m[1] === taskId || m[2] === taskId;
+          });
+          if (preErrors.length > 0) {
+            throw new ContractError('INVALID_BOARD_STATE', 'contract', 'board', preErrors.join('; '));
+          }
+        }
+        requireAgent(board, agentId);
+        const taskIndex = board.tasks.findIndex((t) => t && t.id === taskId);
+        if (taskIndex < 0) {
+          throw new ContractError('UNKNOWN_TASK', 'contract', 'taskId', 'unknown task: ' + safeDiagnosticId(taskId));
+        }
+        const task = board.tasks[taskIndex];
+        const expired = leaseExpired(task, nowMs);
+
+        if (task.status === 'review') {
+          throw new ContractError(
+            'ILLEGAL_CLAIM_REVIEW',
+            'transition',
+            'task.status',
+            `task ${safeDiagnosticId(taskId)} in status review cannot be claimed (awaiting lead confirmation)`,
+          );
+        }
+
+        // Idempotent live re-claim for same owner on live claimed/in_progress
+        if (
+          (task.status === 'claimed' || task.status === 'in_progress') &&
+          task.owner === agentId &&
+          !expired &&
+          !opts.expectReclaim &&
+          !opts.rejectIdempotentInHistory
+        ) {
+          return {
+            op: 'claim',
+            noop: true,
+            renewed: 0,
+            taskIndex,
+            nowMs,
+            candidateBoard: board,
+            nextTask: null,
+            emittedEvent: null,
+            validated: false,
+          };
+        }
+
+        if (ACTIVE_SET.has(task.status) && task.owner !== agentId && !expired) {
+          throw new ContractError(
+            'ALREADY_OWNED',
+            'transition',
+            'task.owner',
+            `task ${safeDiagnosticId(taskId)} already owned by ${safeDiagnosticId(task.owner)}`,
+          );
+        }
+
+        const matchedRule = spec.TRANSITION_TABLE.find((r) => {
+          if (r.op !== 'claim' || !r.from.includes(task.status)) return false;
+          if (r.requiresExpiredLease && !expired) return false;
+          if (!r.requiresExpiredLease && opts.expectReclaim === true) return false;
+          if (r.requiresExpiredLease && opts.expectReclaim === false) return false;
+          return true;
+        });
+
+        if (!matchedRule) {
+          const suffix = task.status === 'blocked'
+            ? ' (blocked tasks keep their owner; lead/owner releases to ready)'
+            : '';
+          throw new ContractError(
+            'ILLEGAL_CLAIM_STATUS',
+            'transition',
+            'task.status',
+            `task ${safeDiagnosticId(taskId)} in status ${safeDiagnosticId(task.status)} cannot be claimed${suffix}`,
+          );
+        }
+
+        if (
+          matchedRule.recordsPreviousOwner &&
+          opts.expectedPreviousOwner !== undefined &&
+          opts.expectedPreviousOwner !== null &&
+          opts.expectedPreviousOwner !== task.owner
+        ) {
+          throw new ContractError('PREVIOUS_OWNER_MISMATCH', 'transition', 'history.previousOwner', 'reclaim previousOwner does not match prior owner');
+        }
+
+        if (matchedRule.checksScopeClash) {
+          const clash = board.tasks.find(
+            (t, idx) => idx !== taskIndex && reservesScope(t, nowMs) && t.owner !== agentId && scopeOverlap(t.scope, task.scope),
+          );
+          if (clash) {
+            throw new ContractError(
+              'SCOPE_OVERLAP',
+              'transition',
+              'task.scope',
+              `scope overlaps active task ${safeDiagnosticId(clash.id)} owned by ${safeDiagnosticId(clash.owner)}`,
+            );
+          }
+        }
+
+        if (!Array.isArray(task.scope) || task.scope.length === 0) {
+          throw new ContractError('INVALID_SCOPE', 'contract', 'task.scope', 'invalid scope');
+        }
+        const canonScope = task.scope.map(canonicalScopeEntry);
+        if (canonScope.includes(null)) {
+          throw new ContractError('INVALID_SCOPE', 'contract', 'task.scope', 'invalid scope');
+        }
+
+        const previousOwner = matchedRule.recordsPreviousOwner ? task.owner : null;
+        const emittedEvent = {
+          at: nowIso,
+          by: agentId,
+          event: opts.preserveEventName || matchedRule.event,
+          ...(previousOwner ? { previousOwner } : {}),
+        };
+
+        const nextTask = cloneJsonValue(task);
+        nextTask.scope = canonScope;
+        nextTask.owner = agentId;
+        nextTask.status = matchedRule.to;
+        nextTask.claimedAt = nowIso;
+        nextTask.leaseUntil = new Date(nowMs + leaseMinutes * 60000).toISOString();
+        nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
+
+        const candidateBoard = cloneJsonValue(board);
+        candidateBoard.tasks[taskIndex] = nextTask;
+
+        return {
+          op: 'claim',
+          noop: false,
+          renewed: 0,
+          taskIndex,
+          nowMs,
+          candidateBoard,
+          nextTask,
+          emittedEvent,
+          validated: false,
+        };
+      }
+
+      if (op === 'transition') {
+        const taskId = command.taskId;
+        const agentId = command.agentId !== undefined ? command.agentId : command.by;
+        const status = command.status;
+        const actor = requireAgent(board, agentId);
+        const taskIndex = board.tasks.findIndex((t) => t && t.id === taskId);
+        if (taskIndex < 0) {
+          throw new ContractError('UNKNOWN_TASK', 'contract', 'taskId', 'unknown task: ' + safeDiagnosticId(taskId));
+        }
+        if (!spec.STATUSES.includes(status)) {
+          throw new ContractError('BAD_STATUS', 'contract', 'command.status', 'bad status');
+        }
+        if (status === 'done') {
+          throw new ContractError('DONE_REQUIRES_CONFIRM', 'transition', 'command.status', 'done requires lead confirmation via confirmDone() from review');
+        }
+
+        const task = board.tasks[taskIndex];
+        const isLead = actor.role === 'team_lead';
+        const expired = leaseExpired(task, nowMs);
+
+        if (task.status === 'backlog' && status === 'ready') {
+          if (!isLead) {
+            throw new ContractError(
+              'LEAD_REQUIRED',
+              'transition',
+              'agentId',
+              `only the team_lead can move backlog -> ready, ${safeDiagnosticId(agentId)} is not lead`,
+            );
+          }
+        } else if (!task.owner) {
+          if (!(isLead && task.status === 'blocked' && status === 'ready')) {
+            throw new ContractError(
+              'NULL_OWNER',
+              'transition',
+              'task.owner',
+              `task ${safeDiagnosticId(taskId)} has no owner (owner is null); claim it first`,
+            );
+          }
+        } else if (
+          task.owner !== agentId &&
+          !(isLead && (task.status === 'review' || (status === 'ready' && (task.status === 'blocked' || expired))))
+        ) {
+          throw new ContractError(
+            'NOT_TASK_OWNER',
+            'transition',
+            'agentId',
+            `task ${safeDiagnosticId(taskId)} is owned by ${safeDiagnosticId(task.owner)}, not ${safeDiagnosticId(agentId)}`,
+          );
+        }
+
+        if (expired && task.status !== 'review' && status !== 'ready') {
+          throw new ContractError(
+            'LEASE_EXPIRED',
+            'transition',
+            'task.leaseUntil',
+            `task ${safeDiagnosticId(taskId)} lease expired; re-claim before transitioning`,
+          );
+        }
+
+        const matchedRule = spec.TRANSITION_TABLE.find(
+          (r) => r.op === 'transition' && r.from.includes(task.status) && r.to === status,
+        );
+        if (!matchedRule) {
+          throw new ContractError(
+            'ILLEGAL_TRANSITION',
+            'transition',
+            'command.status',
+            `task ${safeDiagnosticId(taskId)}: transition ${safeDiagnosticId(task.status)} -> ${safeDiagnosticId(status)} not allowed`,
+          );
+        }
+
+        // Enforce declarative rule.actor & rule.requiresLiveLease from TRANSITION_TABLE
+        const actorAllowed =
+          matchedRule.actor === 'team_lead' ? isLead
+          : matchedRule.actor === 'owner' ? task.owner === agentId
+          : matchedRule.actor === 'owner_or_lead' ? (task.owner === agentId || isLead)
+          : matchedRule.actor === 'owner_or_lead_if_expired' ? (task.owner === agentId || (isLead && expired))
+          : matchedRule.actor === 'owner_or_lead_any' ? (task.owner === agentId || isLead)
+          : false;
+        if (!actorAllowed) {
+          throw new ContractError('UNAUTHORIZED_ACTOR', 'transition', 'agentId', 'actor not authorized for transition');
+        }
+        if (matchedRule.requiresLiveLease && expired) {
+          throw new ContractError('LEASE_EXPIRED', 'transition', 'task.leaseUntil', `task ${safeDiagnosticId(taskId)} lease expired; re-claim before transitioning`);
+        }
+
+        const nextTask = cloneJsonValue(task);
+
+        if (matchedRule.requiresHandoff) {
+          checkValidHandoffFields(command.handoff, 'review');
+          nextTask.handoff = {
+            summary: command.handoff.summary,
+            evidence: command.handoff.evidence,
+            nextStep: command.handoff.nextStep,
+            by: agentId,
+            at: nowIso,
+          };
+        }
+
+        if (matchedRule.checksScopeClash) {
+          const clash = board.tasks.find(
+            (t, idx) => idx !== taskIndex && reservesScope(t, nowMs) && t.owner !== nextTask.owner && scopeOverlap(t.scope, nextTask.scope),
+          );
+          if (clash) {
+            throw new ContractError(
+              'SCOPE_OVERLAP',
+              'transition',
+              'task.scope',
+              `scope overlaps active task ${safeDiagnosticId(clash.id)} owned by ${safeDiagnosticId(clash.owner)}; resolve before rework`,
+            );
+          }
+        }
+
+        if (matchedRule.issuesLease) {
+          if (!validLeaseMinutes(leaseMinutes)) {
+            throw new ContractError('INVALID_LEASE_MINUTES', 'contract', 'command.leaseMinutes', 'leaseMinutes must be > 0');
+          }
+          nextTask.leaseUntil = new Date(nowMs + leaseMinutes * 60000).toISOString();
+        }
+
+        nextTask.status = matchedRule.to;
+        if (matchedRule.clearsOwner) nextTask.owner = null;
+        if (matchedRule.clearsLease) nextTask.leaseUntil = null;
+
+        const emittedEvent = { at: nowIso, by: agentId, event: matchedRule.event };
+        nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
+
+        const candidateBoard = cloneJsonValue(board);
+        candidateBoard.tasks[taskIndex] = nextTask;
+
+        return {
+          op: 'transition',
+          noop: false,
+          renewed: 0,
+          taskIndex,
+          nowMs,
+          candidateBoard,
+          nextTask,
+          emittedEvent,
+          validated: false,
+        };
+      }
+
+      if (op === 'confirmDone') {
+        const taskId = command.taskId;
+        const leadId = command.agentId !== undefined ? command.agentId : command.by;
+        const actor = requireAgent(board, leadId);
+        if (actor.role !== 'team_lead') {
+          throw new ContractError(
+            'LEAD_REQUIRED',
+            'transition',
+            'agentId',
+            `only the team_lead can confirm done, ${safeDiagnosticId(leadId)} is ${safeDiagnosticId(actor.role)}`,
+          );
+        }
+        const taskIndex = board.tasks.findIndex((t) => t && t.id === taskId);
+        if (taskIndex < 0) {
+          throw new ContractError('UNKNOWN_TASK', 'contract', 'taskId', 'unknown task: ' + safeDiagnosticId(taskId));
+        }
+        const task = board.tasks[taskIndex];
+        if (task.status === 'done' && task.confirmedBy === leadId && !opts.rejectIdempotentInHistory) {
+          return {
+            op: 'confirmDone',
+            noop: true,
+            renewed: 0,
+            taskIndex,
+            nowMs,
+            candidateBoard: board,
+            nextTask: null,
+            emittedEvent: null,
+            validated: false,
+          };
+        }
+
+        const matchedRule = spec.TRANSITION_TABLE.find(
+          (r) => r.op === 'confirmDone' && r.from.includes(task.status),
+        );
+        if (!matchedRule) {
+          throw new ContractError(
+            'ILLEGAL_CONFIRM_STATUS',
+            'transition',
+            'task.status',
+            `task ${safeDiagnosticId(taskId)} must be in review to confirm done, got ${safeDiagnosticId(task.status)}`,
+          );
+        }
+        if (!task.owner) {
+          throw new ContractError(
+            'NULL_OWNER',
+            'transition',
+            'task.owner',
+            `task ${safeDiagnosticId(taskId)} has no owner (owner is null); cannot confirm done`,
+          );
+        }
+        checkValidHandoffFields(task.handoff, 'done');
+
+        const emittedEvent = { at: nowIso, by: leadId, event: matchedRule.event };
+        const nextTask = cloneJsonValue(task);
+        nextTask.status = matchedRule.to;
+        nextTask.confirmedBy = leadId;
+        nextTask.confirmedAt = nowIso;
+        nextTask.selfConfirmed = task.owner === leadId;
+        if (matchedRule.clearsLease) nextTask.leaseUntil = null;
+        nextTask.history = [...(Array.isArray(task.history) ? cloneJsonValue(task.history) : []), emittedEvent];
+
+        const candidateBoard = cloneJsonValue(board);
+        candidateBoard.tasks[taskIndex] = nextTask;
+
+        return {
+          op: 'confirmDone',
+          noop: false,
+          renewed: 0,
+          taskIndex,
+          nowMs,
+          candidateBoard,
+          nextTask,
+          emittedEvent,
+          validated: false,
+        };
+      }
+
+      throw new ContractError('UNKNOWN_OPERATION', 'contract', 'command.op', 'unsupported operation');
+    }
+
+    /**
+     * Step 2 of Atomic Pipeline: validatePrepared (verifies post-state invariants
+     * on the candidate copy before any mutation of caller state).
+     */
+    function validatePrepared(prepared, options) {
+      if (!isPlainObject(prepared) || typeof prepared.op !== 'string') {
+        throw new ContractError('INVALID_PREPARED_STATE', 'contract', 'prepared', 'invalid prepared operation envelope');
+      }
+      if (prepared.noop) {
+        prepared.validated = true;
+        return prepared;
+      }
+
+      const secretHit = scanJsonValueDetailed(prepared.candidateBoard);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'board', 'secret-like value rejected (content withheld)');
+      }
+
+      if (prepared.nextTask) {
+        const taskStruct = compiled.validateBoardTaskStruct(prepared.nextTask, options);
+        if (!taskStruct.ok) {
+          throw new ContractError(taskStruct.code, 'contract', taskStruct.field, `post-state task failed contract validation (${taskStruct.code})`);
+        }
+        const t = prepared.nextTask;
+        const agentIds = new Set(
+          prepared.candidateBoard.agents
+            .filter((a) => a && typeof a.id === 'string')
+            .map((a) => a.id),
+        );
+        if ((t.status === 'backlog' || t.status === 'ready') && (t.owner !== null || (t.leaseUntil !== null && t.leaseUntil !== undefined))) {
+          throw new ContractError('POST_STATE_OWNER_LEASE', 'contract', 'task', 'backlog/ready post-state must have null owner and leaseUntil');
+        }
+        if ((ACTIVE_SET.has(t.status) || t.status === 'blocked' || t.status === 'done') && (!t.owner || !agentIds.has(t.owner))) {
+          throw new ContractError('POST_STATE_MISSING_OWNER', 'contract', 'task.owner', 'post-state task missing valid owner');
+        }
+        if (ACTIVE_SET.has(t.status) && !Number.isFinite(parseRfc3339(t.leaseUntil))) {
+          throw new ContractError('POST_STATE_INVALID_LEASE', 'contract', 'task.leaseUntil', 'active post-state requires valid RFC3339 leaseUntil');
+        }
+        if (t.status === 'done' && t.leaseUntil !== null) {
+          throw new ContractError('POST_STATE_DONE_LEASE', 'contract', 'task.leaseUntil', 'done post-state must have leaseUntil null');
+        }
+        if (Array.isArray(t.history)) {
+          let prev = -Infinity;
+          for (const h of t.history) {
+            const at = parseRfc3339(h.at);
+            if (!Number.isFinite(at) || at < prev) {
+              throw new ContractError('HISTORY_ORDER', 'contract', 'task.history', 'history events out of order');
+            }
+            prev = at;
+          }
+        }
+        // Ensure no scope conflict involving the modified task
+        if (reservesScope(t, prepared.nowMs)) {
+          const clash = prepared.candidateBoard.tasks.find(
+            (other, idx) =>
+              idx !== prepared.taskIndex &&
+              reservesScope(other, prepared.nowMs) &&
+              other.owner !== t.owner &&
+              scopeOverlap(other.scope, t.scope),
+          );
+          if (clash) {
+            throw new ContractError('POST_STATE_SCOPE_CONFLICT', 'contract', 'task.scope', 'scope conflict in post-state');
+          }
+        }
+      }
+
+      prepared.validated = true;
+      return prepared;
+    }
+
+    /**
+     * Step 3 of Atomic Pipeline: commitPrepared (infallible synchronous commit).
+     */
+    function commitPrepared(board, prepared) {
+      if (!prepared || prepared.validated !== true) {
+        throw new ContractError('UNVALIDATED_COMMIT', 'contract', 'prepared', 'cannot commit unvalidated operation');
+      }
+      requireBoard(board);
+      if (prepared.noop) {
+        return prepared.op === 'heartbeat' ? 0 : board.tasks[prepared.taskIndex];
+      }
+      if (prepared.op === 'heartbeat') {
+        for (let i = 0; i < board.tasks.length; i += 1) {
+          const dst = board.tasks[i];
+          const src = prepared.candidateBoard.tasks[i];
+          if (dst && src && dst.leaseUntil !== src.leaseUntil) {
+            dst.leaseUntil = src.leaseUntil;
+          }
+        }
+        return prepared.renewed;
+      }
+
+      const target = board.tasks[prepared.taskIndex];
+      const next = prepared.nextTask;
+      for (const key of Object.getOwnPropertyNames(target)) {
+        if (!Object.prototype.hasOwnProperty.call(next, key)) {
+          delete target[key];
+        }
+      }
+      for (const key of Object.getOwnPropertyNames(next)) {
+        defineOwnField(target, key, cloneJsonValue(next[key]));
+      }
+      return target;
+    }
+
+    /**
+     * Execute one operation atomically via prepareOperation -> validatePrepared -> commitPrepared.
+     */
+    function executeOperation(board, command, options) {
+      const prepared = prepareOperation(board, command, options);
+      validatePrepared(prepared, options);
+      return commitPrepared(board, prepared);
+    }
+
+    /**
+     * Replay an explicit sequence of commands on a cloned copy of initialBoard
+     * through the exact same executeOperation (prepare -> validate -> commit) path.
+     * Atomic across the entire stream: if any command fails, initialBoard is untouched.
+     */
+    function replayCommands(initialBoard, commands, options) {
+      requireBoard(initialBoard);
+      if (!Array.isArray(commands)) {
+        throw new ContractError('INVALID_COMMANDS', 'contract', 'commands', 'commands must be an array');
+      }
+      const workingBoard = cloneJsonValue(initialBoard);
+      for (let idx = 0; idx < commands.length; idx += 1) {
+        executeOperation(workingBoard, commands[idx], options);
+      }
+      return workingBoard;
+    }
+
+    /**
+     * Replay persisted `task.history` through the exact same TRANSITION_TABLE and
+     * prepareOperation -> validatePrepared -> commitPrepared path (I4).
+     */
+    function replayTaskHistory(agents, task, leadId, options) {
+      const opts = options || {};
+      const history = Array.isArray(task.history) ? task.history : [];
+      if (history.length === 0) {
+        return { ok: true, errors: [] };
+      }
+
+      const canonScope = Array.isArray(task.scope) ? task.scope.map(canonicalScopeEntry) : null;
+      if (!canonScope || canonScope.length === 0 || canonScope.includes(null)) {
+        return { ok: false, errors: [`task ${safeDiagnosticId(task.id)}: invalid scope`] };
+      }
+
+      const first = history[0];
+      const startsFromBacklog = first.event === 'ready' && first.by === leadId;
+      const startsFromReady = first.event === 'claim' || first.event === 'claimed';
+      const isRootHistory = startsFromBacklog || startsFromReady;
+
+      if (task.status === 'done' || opts.requireRootHistory) {
+        if (!isRootHistory) {
+          if (task.status === 'done') {
+            const errs = [];
+            const final = history[history.length - 1];
+            if (!final || final.event !== 'done' || final.by !== leadId || !Number.isFinite(parseRfc3339(final.at))) {
+              errs.push(`task ${safeDiagnosticId(task.id)}: done history must end with lead confirmation`);
+            }
+            errs.push(`task ${safeDiagnosticId(task.id)}: done history must show owner claim then review`);
+            return { ok: false, errors: errs };
+          }
+          return { ok: false, errors: [`task ${safeDiagnosticId(task.id)}: history must start from root transition`] };
+        }
+      }
+
+      function runFromInitialState(initialStatus, initialOwner, initialLease) {
+        const simBoard = {
+          agents: cloneJsonValue(agents),
+          tasks: [
+            {
+              id: task.id,
+              title: typeof task.title === 'string' && task.title.trim() ? task.title : 'Task',
+              status: initialStatus,
+              scope: [...canonScope],
+              owner: initialOwner,
+              leaseUntil: initialLease,
+              history: [],
+            },
+          ],
+        };
+
+        let prevAt = -Infinity;
+        for (let idx = 0; idx < history.length; idx += 1) {
+          const h = history[idx];
+          const atMs = parseRfc3339(h.at);
+          if (!Number.isFinite(atMs) || atMs < prevAt) {
+            return { ok: false, code: 'OUT_OF_ORDER', message: `task ${safeDiagnosticId(task.id)}: history events out of order` };
+          }
+          prevAt = atMs;
+
+          const simTask = simBoard.tasks[0];
+          try {
+            if (h.event === 'claim' || h.event === 'claimed') {
+              executeOperation(
+                simBoard,
+                { op: 'claim', taskId: task.id, agentId: h.by, now: h.at, leaseMinutes: 120 },
+                {
+                  skipPreBoardValidate: true,
+                  expectReclaim: false,
+                  rejectIdempotentInHistory: true,
+                  preserveEventName: h.event,
+                },
+              );
+            } else if (h.event === 'reclaim') {
+              // Prior active lease expired before atMs
+              if (simTask.status === 'claimed' || simTask.status === 'in_progress') {
+                simTask.leaseUntil = new Date(atMs - 1).toISOString();
+              }
+              executeOperation(
+                simBoard,
+                { op: 'claim', taskId: task.id, agentId: h.by, now: h.at, leaseMinutes: 120 },
+                {
+                  skipPreBoardValidate: true,
+                  expectReclaim: true,
+                  expectedPreviousOwner: h.previousOwner,
+                  rejectIdempotentInHistory: true,
+                },
+              );
+            } else if (h.event === 'done') {
+              executeOperation(
+                simBoard,
+                { op: 'confirmDone', taskId: task.id, agentId: h.by, now: h.at },
+                { skipPreBoardValidate: true, rejectIdempotentInHistory: true },
+              );
+            } else {
+              // Same-owner live transitions may have had intermediate heartbeats
+              if (
+                (simTask.status === 'claimed' || simTask.status === 'in_progress' || simTask.status === 'blocked') &&
+                simTask.owner === h.by
+              ) {
+                simTask.leaseUntil = new Date(atMs + 120 * 60000).toISOString();
+              } else if (
+                (simTask.status === 'claimed' || simTask.status === 'in_progress') &&
+                simTask.owner !== h.by
+              ) {
+                // Lead rescue release of an expired active task
+                simTask.leaseUntil = new Date(atMs - 1).toISOString();
+              }
+              const replayHandoff = h.event === 'review'
+                ? (isPlainObject(task.handoff) &&
+                    spec.HANDOFF_REQUIRED_FIELDS.every((f) => typeof task.handoff[f] === 'string' && task.handoff[f].trim())
+                  ? {
+                      summary: task.handoff.summary,
+                      evidence: task.handoff.evidence,
+                      nextStep: task.handoff.nextStep,
+                    }
+                  : { summary: 'replayed', evidence: 'replayed', nextStep: 'replayed' })
+                : undefined;
+              executeOperation(
+                simBoard,
+                {
+                  op: 'transition',
+                  taskId: task.id,
+                  agentId: h.by,
+                  status: h.event,
+                  ...(replayHandoff ? { handoff: replayHandoff } : {}),
+                  now: h.at,
+                  leaseMinutes: 120,
+                },
+                { skipPreBoardValidate: true },
+              );
+            }
+          } catch (err) {
+            return { ok: false, code: err && err.code ? err.code : 'REPLAY_STEP_FAILED', message: err && err.message ? err.message : 'history replay failed' };
+          }
+        }
+
+        const finalSim = simBoard.tasks[0];
+        if (finalSim.status !== task.status) {
+          return { ok: false, code: 'REPLAY_STATUS_MISMATCH', message: `task ${safeDiagnosticId(task.id)}: status does not match replayed history` };
+        }
+        const expectedOwner = task.owner === undefined ? null : task.owner;
+        if (finalSim.owner !== expectedOwner) {
+          return { ok: false, code: 'REPLAY_OWNER_MISMATCH', message: `task ${safeDiagnosticId(task.id)}: owner does not match replayed history` };
+        }
+        return { ok: true, finalTask: finalSim };
+      }
+
+      if (isRootHistory || task.status === 'done') {
+        const errors = [];
+        if (task.status === 'done') {
+          const final = history[history.length - 1];
+          const doneCount = history.filter((h) => h && h.event === 'done').length;
+          const reviewIndex = history.map((h) => h && h.event).lastIndexOf('review');
+          const review = reviewIndex >= 0 ? history[reviewIndex] : null;
+          const claimed = history.slice(0, Math.max(reviewIndex, 0)).some(
+            (h) => h && (h.event === 'claim' || h.event === 'reclaim' || h.event === 'claimed') && h.by === task.owner,
+          );
+          if (!final || final.event !== 'done' || final.by !== leadId || !Number.isFinite(parseRfc3339(final.at))) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: done history must end with lead confirmation`);
+          }
+          if (!review || review.by !== task.owner || !claimed) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: done history must show owner claim then review`);
+          }
+          if (doneCount > 1) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: done history must not have duplicate done events`);
+          }
+          if (reviewIndex >= 0 && reviewIndex !== history.length - 2) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: done history must not have intervening events between review and done`);
+          }
+        }
+
+        const initialStatus = startsFromBacklog ? 'backlog' : 'ready';
+        const replayRes = runFromInitialState(initialStatus, null, null);
+        if (!replayRes.ok) {
+          if (errors.length === 0) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: history replay failed (${replayRes.message})`);
+          }
+          return { ok: false, errors };
+        }
+        if (errors.length > 0) {
+          return { ok: false, errors };
+        }
+        if (task.status === 'done') {
+          const sim = replayRes.finalTask;
+          if (
+            !Number.isFinite(parseRfc3339(task.confirmedAt)) ||
+            parseRfc3339(task.confirmedAt) !== parseRfc3339(sim.confirmedAt)
+          ) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: confirmedAt must match final done history event`);
+          }
+          if (task.selfConfirmed !== sim.selfConfirmed) {
+            errors.push(`task ${safeDiagnosticId(task.id)}: selfConfirmed must match owner/team_lead`);
+          }
+          if (errors.length > 0) return { ok: false, errors };
+        }
+        return { ok: true, errors: [] };
+      }
+
+      // Partial-tail history (in-memory unit test mocks where mid-flight task had no initial history):
+      // Still must replay legally through prepareOperation -> validatePrepared -> commitPrepared
+      // from at least one valid predecessor state in TRANSITION_TABLE.
+      const firstAtMs = parseRfc3339(first.at);
+      const activeLease = Number.isFinite(firstAtMs) ? new Date(firstAtMs + 120 * 60000).toISOString() : null;
+      const candidateStarts = [
+        ['backlog', null, null],
+        ['ready', null, null],
+        ['claimed', first.by, activeLease],
+        ['in_progress', first.by, activeLease],
+        ['blocked', first.by, activeLease],
+        ['review', task.owner || first.by, activeLease],
+      ];
+      for (const [st, ow, ls] of candidateStarts) {
+        if ((st === 'claimed' || st === 'in_progress' || st === 'blocked' || st === 'review') && !ow) continue;
+        const res = runFromInitialState(st, ow, ls);
+        if (res.ok) return { ok: true, errors: [] };
+        if (res.code === 'OUT_OF_ORDER') {
+          return { ok: false, errors: [res.message] };
+        }
+      }
+      return { ok: false, errors: [`task ${safeDiagnosticId(task.id)}: history does not match any legal transition path`] };
+    }
+
+    /**
+     * Full board contract validator (I1–I6).
+     * Runs compiled closed-object structural checks, secret scan, cross-field invariants,
+     * scope conflict checks, and unified transition-table history replay.
+     */
+    function validateBoard(board, now = Date.now(), options) {
+      const opts = options || {};
+      const errors = [];
+      if (!validNow(now)) return ['now must be a valid timestamp'];
+      const nowMs = parseNow(now);
+
+      if (!isPlainObject(board) || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
+        return ['board must have agents[] and tasks[]'];
+      }
+
+      const secretHit = scanJsonValueDetailed(board);
+      if (secretHit.detected) {
+        errors.push('board contains secret-like value (content withheld)');
+      }
+
+      if (opts.requireVersion && board.version !== spec.CONTRACT_VERSION) {
+        errors.push('board.version must be 1');
+      } else if (board.version !== undefined && board.version !== spec.CONTRACT_VERSION) {
+        errors.push('board.version must be 1');
+      }
+
+      // Check closed board keys
+      for (const k of Object.getOwnPropertyNames(board)) {
+        if (hasLoneSurrogate(k) || !['version', 'agents', 'tasks'].includes(k)) {
+          errors.push('board has unknown or invalid field');
+          break;
+        }
+      }
+
+      const agentIds = new Set();
+      let leads = 0;
+      for (const a of board.agents) {
+        if (!isPlainObject(a) || typeof a.id !== 'string' || !AGENT_ID_RE.test(a.id) || hasLoneSurrogate(a.id)) {
+          errors.push('agent bad id');
+          continue;
+        }
+        const aStruct = compiled.validateBoardStruct({ agents: [a], tasks: [] });
+        if (!aStruct.ok && aStruct.code === 'UNKNOWN_FIELD') {
+          errors.push(`agent ${safeDiagnosticId(a.id)}: unknown field`);
+        }
+        if (agentIds.has(a.id)) errors.push(`duplicate agent: ${safeDiagnosticId(a.id)}`);
+        agentIds.add(a.id);
+        if (!spec.ROLES.includes(a.role)) errors.push(`agent ${safeDiagnosticId(a.id)}: bad role`);
+        if (a.role === 'team_lead') leads += 1;
+      }
+      if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
+      const leadAgent = board.agents.find((a) => isPlainObject(a) && a.role === 'team_lead' && typeof a.id === 'string' && AGENT_ID_RE.test(a.id));
+      const leadId = leadAgent ? leadAgent.id : null;
+
+      const taskIds = new Set();
+      const validAgentsForReplay = [];
+      if (leads === 1 && errors.every((e) => !e.startsWith('agent ') && !e.startsWith('duplicate agent'))) {
+        for (const a of board.agents) validAgentsForReplay.push({ id: a.id, role: a.role });
+      }
+
+      for (const t of board.tasks) {
+        if (!isPlainObject(t) || typeof t.id !== 'string' || !t.id.trim() || hasLoneSurrogate(t.id)) {
+          errors.push('task missing id');
+          continue;
+        }
+        const tid = safeDiagnosticId(t.id);
+        if (taskIds.has(t.id)) errors.push(`duplicate task: ${tid}`);
+        taskIds.add(t.id);
+
+        // Closed-object unknown-field check via compiled validator metadata
+        const tStruct = compiled.validateBoardTaskStruct(t, { requireCanonicalScope: Boolean(opts.requireCanonicalScope) });
+        if (!tStruct.ok && (tStruct.code === 'UNKNOWN_FIELD' || tStruct.code === 'INVALID_SURROGATE_KEY')) {
+          errors.push(`task ${tid}: unknown or invalid field at ${tStruct.field}`);
+        }
+
+        if (!spec.STATUSES.includes(t.status)) errors.push(`task ${tid}: bad status`);
+        if (typeof t.title !== 'string' || !t.title.trim() || hasLoneSurrogate(t.title)) {
+          errors.push(`task ${tid}: title must be a non-empty string`);
+        }
+
+        if (t.owner !== null && t.owner !== undefined) {
+          if (typeof t.owner !== 'string' || !t.owner.trim() || !AGENT_ID_RE.test(t.owner)) {
+            errors.push(`task ${tid}: owner must be an agent id or null`);
+          } else if (!agentIds.has(t.owner)) {
+            errors.push(`task ${tid}: unknown owner ${safeDiagnosticId(t.owner)}`);
+          }
+        }
+
+        if (ACTIVE_SET.has(t.status) && !t.owner) errors.push(`task ${tid}: active without owner (owner is null)`);
+        if (t.status === 'blocked' && !t.owner) errors.push(`task ${tid}: blocked without owner (owner is null)`);
+        if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) {
+          errors.push(`task ${tid}: ${t.status} task must have owner null`);
+        }
+        if (
+          ((t.status === 'backlog' || t.status === 'ready') && t.leaseUntil != null) ||
+          (t.status === 'done' && t.leaseUntil !== null)
+        ) {
+          errors.push(`task ${tid}: ${t.status} task must have leaseUntil null`);
+        }
+        if (ACTIVE_SET.has(t.status) && !Number.isFinite(parseRfc3339(t.leaseUntil))) {
+          errors.push(`task ${tid}: active without valid leaseUntil`);
+        }
+        if (t.leaseUntil != null && !Number.isFinite(parseRfc3339(t.leaseUntil))) {
+          errors.push(`task ${tid}: leaseUntil is not a valid date-time`);
+        }
+        if (t.claimedAt != null && !Number.isFinite(parseRfc3339(t.claimedAt))) {
+          errors.push(`task ${tid}: invalid claimedAt`);
+        }
+        if (t.confirmedAt !== undefined && !Number.isFinite(parseRfc3339(t.confirmedAt))) {
+          errors.push(`task ${tid}: invalid confirmedAt`);
+        }
+        if (t.confirmedBy !== undefined && (typeof t.confirmedBy !== 'string' || !AGENT_ID_RE.test(t.confirmedBy))) {
+          errors.push(`task ${tid}: invalid confirmedBy`);
+        }
+        if (t.selfConfirmed !== undefined && typeof t.selfConfirmed !== 'boolean') {
+          errors.push(`task ${tid}: selfConfirmed must be a boolean`);
+        }
+        if (t.project !== undefined && (typeof t.project !== 'string' || !AGENT_ID_RE.test(t.project))) {
+          errors.push(`task ${tid}: project must be a valid project id`);
+        }
+        if (
+          t.acceptance !== undefined &&
+          (!Array.isArray(t.acceptance) || t.acceptance.some((x) => typeof x !== 'string' || hasLoneSurrogate(x)))
+        ) {
+          errors.push(`task ${tid}: acceptance must be string[]`);
+        }
+
+        // Scope validation
+        if (!Array.isArray(t.scope) || t.scope.length === 0) {
+          errors.push(`task ${tid}: scope[] required`);
+        } else {
+          const seen = new Set();
+          for (const entry of t.scope) {
+            const canon = canonicalScopeEntry(entry);
+            const key = scopeKey(entry);
+            if (key === null) {
+              errors.push(`task ${tid}: invalid scope entry`);
+            } else if (seen.has(key)) {
+              errors.push(`task ${tid}: duplicate scope entry`);
+            } else {
+              seen.add(key);
+              if (opts.requireCanonicalScope && canon !== entry) {
+                errors.push(`task ${tid}: task scope entry not canonical`);
+              }
+            }
+          }
+        }
+
+        // History structural & ordering validation
+        let historyShapeOk = true;
+        if (t.history !== undefined && !Array.isArray(t.history)) {
+          errors.push(`task ${tid}: history must be an array`);
+          historyShapeOk = false;
+        } else if (Array.isArray(t.history)) {
+          let previousAt = -Infinity;
+          for (const h of t.history) {
+            const hStruct = compiled.validateHistoryEventStruct(h);
+            if (!hStruct.ok || !HISTORY_EVENT_SET.has(h.event) || !agentIds.has(h.by)) {
+              errors.push(`task ${tid}: history event must have valid at/by/event`);
+              historyShapeOk = false;
+              break;
+            }
+            const at = parseRfc3339(h.at);
+            if (at < previousAt) {
+              errors.push(`task ${tid}: history events out of order`);
+              historyShapeOk = false;
+              break;
+            }
+            previousAt = at;
+          }
+        }
+
+        // Handoff validation
+        if (t.handoff !== undefined) {
+          if (!isPlainObject(t.handoff)) {
+            errors.push(`task ${tid}: handoff must be an object`);
+          } else {
+            const hStruct = compiled.validateHandoffStruct(t.handoff);
+            if (!hStruct.ok) {
+              if (hStruct.field && hStruct.field.startsWith('handoff.')) {
+                errors.push(`task ${tid}: ${hStruct.field} invalid`);
+              } else {
+                errors.push(`task ${tid}: handoff invalid (${hStruct.code})`);
+              }
+            }
+          }
+        }
+        if (t.status === 'review' || t.status === 'done') {
+          for (const field of spec.HANDOFF_REQUIRED_FIELDS) {
+            if (!isPlainObject(t.handoff) || typeof t.handoff[field] !== 'string' || !t.handoff[field].trim()) {
+              errors.push(`task ${tid}: handoff.${field} required in ${t.status}`);
+            }
+          }
+        }
+
+        if (t.status === 'done') {
+          if (!t.owner) errors.push(`task ${tid}: done without owner (owner is null)`);
+          if (!Array.isArray(t.history) || t.history.length === 0) {
+            errors.push(`task ${tid}: done without history`);
+          }
+          if (t.confirmedBy !== leadId) {
+            errors.push(`task ${tid}: done without lead confirmation`);
+          }
+          const final = Array.isArray(t.history) && t.history.length > 0 ? t.history[t.history.length - 1] : null;
+          if (
+            !Number.isFinite(parseRfc3339(t.confirmedAt)) ||
+            !final ||
+            !isPlainObject(final) ||
+            parseRfc3339(t.confirmedAt) !== parseRfc3339(final.at)
+          ) {
+            errors.push(`task ${tid}: confirmedAt must match final done history event`);
+          }
+          if (t.selfConfirmed !== (t.owner === leadId)) {
+            errors.push(`task ${tid}: selfConfirmed must match owner/team_lead`);
+          }
+        } else if (t.confirmedBy !== undefined || t.confirmedAt !== undefined || t.selfConfirmed !== undefined) {
+          errors.push(`task ${tid}: confirmation fields are only valid when done`);
+        }
+
+        // Unified transition-table history replay (I4)
+        if (
+          historyShapeOk &&
+          validAgentsForReplay.length > 0 &&
+          Array.isArray(t.history) &&
+          t.history.length > 0 &&
+          spec.STATUSES.includes(t.status)
+        ) {
+          const replay = replayTaskHistory(validAgentsForReplay, t, leadId, {
+            requireRootHistory: Boolean(opts.requireRootHistory),
+          });
+          if (!replay.ok) {
+            for (const msg of replay.errors) {
+              if (!errors.includes(msg)) errors.push(msg);
+            }
+          }
+        }
+
+        // Final compiled struct assertion so no schema rule can be missed
+        if (errors.length === 0 && !tStruct.ok) {
+          errors.push(`task ${tid}: compiled contract violation (${tStruct.code} at ${tStruct.field})`);
+        }
+      }
+
+      // Final board-level compiled struct assertion
+      if (errors.length === 0) {
+        const bStruct = compiled.validateBoardStruct(board, {
+          requireCanonicalScope: Boolean(opts.requireCanonicalScope),
+        });
+        if (!bStruct.ok) {
+          errors.push(`board compiled contract violation (${bStruct.code} at ${bStruct.field})`);
+        }
+      }
+
+      // Scope conflict check across live scope-reserving tasks of different owners
+      if (!opts.allowActiveScopeConflicts) {
+        const active = board.tasks.filter((t) => isPlainObject(t) && reservesScope(t, nowMs));
+        for (let i = 0; i < active.length; i += 1) {
+          for (let j = i + 1; j < active.length; j += 1) {
+            if (active[i].owner !== active[j].owner && scopeOverlap(active[i].scope, active[j].scope)) {
+              errors.push(`scope conflict: ${safeDiagnosticId(active[i].id)} vs ${safeDiagnosticId(active[j].id)}`);
+            }
+          }
+        }
+      }
+
+      return errors;
+    }
+
+    /**
+     * Registry contract validator (I1, I5, I6). Returns null if valid, or fixed field label.
+     */
+    function validateRegistryContract(reg) {
+      if (!isPlainObject(reg)) return 'registry';
+      if (scanJsonValue(reg)) return 'registry.secret';
+      const struct = compiled.validateRegistryStruct(reg);
+      if (!struct.ok) return struct.field || 'registry';
+
+      const seenAgents = new Set();
+      for (const a of reg.agents) {
+        if (seenAgents.has(a.id)) return 'registry.agents[].id';
+        seenAgents.add(a.id);
+      }
+      const leads = reg.agents.filter((a) => a.role === 'team_lead');
+      if (leads.length !== 1) return 'registry.agents team_lead count';
+      if (reg.teamLead !== leads[0].id) return 'registry.teamLead';
+
+      const seenProjects = new Set();
+      for (const p of reg.projects) {
+        if (seenProjects.has(p.id)) return 'registry.projects[].id';
+        seenProjects.add(p.id);
+        if (!p.name.trim()) return 'registry.projects[].name';
+        if (p.owner !== undefined && !seenAgents.has(p.owner)) return 'registry.projects[].owner';
+        if (p.repo !== undefined && p.repo !== '' && p.repo.trim() !== p.repo) return 'registry.projects[].repo';
+      }
+      return null;
+    }
+
+    /**
+     * Combined live board + registry pair validator (I1–I6).
+     * Returns null when valid, or a fixed non-sensitive field label on failure.
+     */
+    function validateLivePair(board, reg, now = Date.now(), options) {
+      const opts = options || {};
+      if (!isPlainObject(board)) return 'board';
+      if (scanJsonValue(board)) return 'board.secret';
+      const bStruct = compiled.validateBoardStruct(board, { requireCanonicalScope: true });
+      if (!bStruct.ok) return 'board schema';
+      if (board.version !== spec.CONTRACT_VERSION) return 'board.version';
+
+      const regField = validateRegistryContract(reg);
+      if (regField !== null) return regField;
+
+      const boardMap = new Map(board.agents.map((a) => [a.id, a.role]));
+      const regMap = new Map(reg.agents.map((a) => [a.id, a.role]));
+      if (boardMap.size !== regMap.size || board.agents.length !== reg.agents.length) {
+        return 'board.agents vs registry.agents count';
+      }
+      for (const [id, role] of regMap) {
+        if (boardMap.get(id) !== role) return 'board.agents/registry.agents id+role match';
+      }
+
+      const projectIds = new Set(reg.projects.map((p) => p.id));
+      for (const t of board.tasks) {
+        if (!projectIds.has(t.project)) return 'board.tasks[].project';
+        for (const entry of t.scope) {
+          if (canonicalScopeEntry(entry) !== entry) return 'board.tasks[].scope entry not canonical';
+        }
+      }
+
+      const coreErrors = validateBoard(board, now, {
+        requireVersion: true,
+        requireCanonicalScope: true,
+        requireRootHistory: opts.requireRootHistory !== false,
+        allowActiveScopeConflicts: Boolean(opts.allowActiveScopeConflicts),
+      });
+      if (coreErrors.length > 0) {
+        return `board validateBoard (${coreErrors.length} error(s), values withheld)`;
+      }
+      return null;
+    }
+
+    /**
+     * Strict JSON boundary intake helpers (I5 + I6).
+     */
+    function parseBoardStrict(rawInput, now = Date.now(), options) {
+      const opts = options || {};
+      const parsed = parseJsonStrict(rawInput, opts);
+      const secretHit = scanJsonValueDetailed(parsed);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'board', 'secret-like value rejected (content withheld)');
+      }
+      const struct = compiled.validateBoardStruct(parsed, {
+        requireCanonicalScope: opts.requireCanonicalScope !== false,
+      });
+      if (!struct.ok) {
+        throw new ContractError(struct.code, 'contract', struct.field, `board failed compiled contract at ${struct.field}`);
+      }
+      const errors = validateBoard(parsed, now, {
+        requireVersion: opts.requireVersion !== false,
+        requireCanonicalScope: opts.requireCanonicalScope !== false,
+        requireRootHistory: opts.requireRootHistory !== false,
+        allowActiveScopeConflicts: Boolean(opts.allowActiveScopeConflicts),
+      });
+      if (errors.length > 0) {
+        throw new ContractError('BOARD_INVARIANT_VIOLATION', 'contract', 'board', errors.join('; '));
+      }
+      return parsed;
+    }
+
+    function parseRegistryStrict(rawInput, options) {
+      const parsed = parseJsonStrict(rawInput, options);
+      const secretHit = scanJsonValueDetailed(parsed);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'registry', 'secret-like value rejected (content withheld)');
+      }
+      const field = validateRegistryContract(parsed);
+      if (field !== null) {
+        throw new ContractError('REGISTRY_INVARIANT_VIOLATION', 'contract', field, `registry failed contract at ${field}`);
+      }
+      return parsed;
+    }
+
+    function parseLivePairStrict(rawBoardInput, rawRegistryInput, now = Date.now(), options) {
+      const opts = options || {};
+      const board = parseJsonStrict(rawBoardInput, opts);
+      const registry = parseJsonStrict(rawRegistryInput, opts);
+      if (scanJsonValue(board) || scanJsonValue(registry)) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'live_pair', 'secret-like value rejected (content withheld)');
+      }
+      const field = validateLivePair(board, registry, now, opts);
+      if (field !== null) {
+        throw new ContractError('LIVE_PAIR_VIOLATION', 'contract', field, `live validation failed at field: ${field}`);
+      }
+      return { board, registry };
+    }
+
+    function parseCommandStrict(rawInput, options) {
+      const parsed = parseJsonStrict(rawInput, options);
+      const secretHit = scanJsonValueDetailed(parsed);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'command', 'secret-like value rejected (content withheld)');
+      }
+      const struct = compiled.validateCommandStruct(parsed);
+      if (!struct.ok) {
+        throw new ContractError(struct.code, 'contract', struct.field, `command failed compiled contract at ${struct.field}`);
+      }
+      return parsed;
+    }
+
+    function parseHarnessEventStrict(rawInput, options) {
+      const parsed = parseJsonStrict(rawInput, options);
+      const secretHit = scanJsonValueDetailed(parsed);
+      if (secretHit.detected) {
+        throw new ContractError('SECRET_DETECTED', 'secret_scan', 'harnessEvent', 'harness event contains secret-like value');
+      }
+      const struct = compiled.validateHarnessEventStruct(parsed);
+      if (!struct.ok) {
+        throw new ContractError(struct.code, 'contract', struct.field, `harness event failed compiled contract at ${struct.field}`);
+      }
+      return parsed;
+    }
+
+    /**
+     * Shared supervision lease state & alert evaluator used directly by the
+     * dashboard bundle so UI alerts never diverge from core rules (I2, I3, I7).
+     */
+    function getLeaseState(task, nowMs) {
+      if (!task || task.leaseUntil === null || task.leaseUntil === undefined) {
+        return { state: 'none', label: 'lease: none' };
+      }
+      const ts = parseRfc3339(task.leaseUntil);
+      if (!Number.isFinite(ts)) {
+        return { state: 'invalid', label: 'lease: invalid' };
+      }
+      if (ts <= nowMs) {
+        return { state: 'expired', label: 'lease: expired' };
+      }
+      if (ts - nowMs <= LEASE_WARN_MS) {
+        return {
+          state: 'expiring',
+          label: 'lease: expiring in ' + Math.max(1, Math.ceil((ts - nowMs) / 60000)) + 'm',
+        };
+      }
+      return { state: 'live', label: 'lease: live' };
+    }
+
+    function computeSupervisionAlerts(board, nowMs) {
+      const alerts = [];
+      const agents = Array.isArray(board && board.agents) ? board.agents : [];
+      const tasks = Array.isArray(board && board.tasks) ? board.tasks : [];
+
+      const leadCount = agents.filter((a) => a && a.role === 'team_lead').length;
+      if (leadCount !== 1) {
+        alerts.push({
+          level: 'danger',
+          text: 'Team lead count must be exactly 1 (found ' + leadCount + ').',
+        });
+      }
+
+      const seenAgentIds = new Set();
+      for (const a of agents) {
+        if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id) continue;
+        if (seenAgentIds.has(a.id)) {
+          alerts.push({ level: 'danger', text: 'Duplicate agent id: ' + safeDiagnosticId(a.id) + '.' });
+        }
+        seenAgentIds.add(a.id);
+      }
+
+      const seenTaskIds = new Set();
+      for (const t of tasks) {
+        if (!t || typeof t !== 'object') continue;
+        const id = safeDiagnosticId(t.id || 'no-id');
+        if (typeof t.id === 'string' && t.id) {
+          if (seenTaskIds.has(t.id)) {
+            alerts.push({ level: 'danger', text: 'Duplicate task id: ' + id + '.' });
+          }
+          seenTaskIds.add(t.id);
+        }
+
+        if (typeof t.status !== 'string' || !spec.STATUSES.includes(t.status)) {
+          alerts.push({ level: 'danger', text: 'Task ' + id + ' has invalid status.' });
+        }
+        if (t.status === 'ready' && (t.owner === null || t.owner === undefined || t.owner === '')) {
+          alerts.push({ level: 'warn', text: 'Task ' + id + ' is ready but unclaimed (owner: null).' });
+        }
+        if ((ACTIVE_SET.has(t.status) || t.status === 'blocked') && !t.owner) {
+          alerts.push({ level: 'danger', text: 'Active task ' + id + ' (' + t.status + ') has no owner.' });
+        }
+        if ((t.status === 'ready' || t.status === 'backlog') && t.owner !== null && t.owner !== undefined) {
+          alerts.push({ level: 'danger', text: 'Task ' + id + ' is ' + t.status + ' but owner is not null.' });
+        }
+        if ((t.status === 'ready' || t.status === 'backlog' || t.status === 'done') && t.leaseUntil !== null && t.leaseUntil !== undefined) {
+          alerts.push({ level: 'danger', text: 'Task ' + id + ' is ' + t.status + ' but leaseUntil is not null.' });
+        }
+        if (t.status === 'review') {
+          const h = t.handoff;
+          if (!isPlainObject(h) || !String(h.summary || '').trim() || !String(h.evidence || '').trim() || !String(h.nextStep || '').trim()) {
+            alerts.push({
+              level: 'danger',
+              text: 'Task ' + id + ' is in review without complete handoff (summary/evidence/nextStep).',
+            });
+          }
+        }
+        if (t.owner !== null && t.owner !== undefined && !seenAgentIds.has(t.owner)) {
+          alerts.push({ level: 'danger', text: 'Task ' + id + ' has unknown owner: ' + safeDiagnosticId(t.owner) + '.' });
+        }
+        if (scopeKeys(t.scope) === null) {
+          alerts.push({ level: 'danger', text: 'Task ' + id + ' has empty/invalid scope — contract rejects this board.' });
+        }
+
+        if (t.status === 'review') {
+          // review never expires, waits on lead
+          alerts.push({ level: 'warn', text: 'Task ' + id + ' awaiting lead confirmation (review).' });
+        } else if (LEASE_WATCH_SET.has(t.status)) {
+          const lease = getLeaseState(t, nowMs);
+          if (t.status === 'blocked' && lease.state === 'none') {
+            alerts.push({
+              level: 'warn',
+              text: 'Blocked task ' + id + ' has no leaseUntil — does not reserve scope; not reclaimable, lead/owner release to ready.',
+            });
+          } else if (lease.state === 'invalid' || lease.state === 'none') {
+            alerts.push({
+              level: 'danger',
+              text: 'Task ' + id + ' (' + t.status + ') has ' + lease.state + ' leaseUntil — malformed board.',
+            });
+          } else if (t.status === 'blocked' && lease.state === 'expired') {
+            alerts.push({
+              level: 'warn',
+              text: 'Blocked task ' + id + ' lease expired — lead/owner release to ready; blocked is not reclaimable and does not reserve scope.',
+            });
+          } else if (t.status === 'blocked') {
+            alerts.push({
+              level: 'warn',
+              text: 'Blocked task ' + id + ' (' + lease.label + ') — owner waiting; heartbeat by owner or lead/owner release to ready; not reclaimable and does not reserve scope.',
+            });
+          } else if (lease.state === 'expired' && t.status === 'in_progress') {
+            alerts.push({
+              level: 'warn',
+              text: 'Task ' + id + ' (in_progress) lease overdue — reclaim needed (heartbeat cannot revive a dead lease).',
+            });
+          } else if (lease.state === 'expired') {
+            alerts.push({
+              level: 'danger',
+              text: 'Active task ' + id + ' (' + t.status + ') lease expired — reclaim needed (heartbeat cannot revive a dead lease).',
+            });
+          } else if (lease.state === 'expiring') {
+            alerts.push({
+              level: 'warn',
+              text: 'Task ' + id + ' (' + t.status + ') ' + lease.label + ' — heartbeat soon.',
+            });
+          }
+        }
+      }
+
+      const activeTasks = tasks.filter((t) => isPlainObject(t) && reservesScope(t, nowMs));
+      for (let i = 0; i < activeTasks.length; i += 1) {
+        for (let j = i + 1; j < activeTasks.length; j += 1) {
+          if (activeTasks[i].owner !== activeTasks[j].owner && scopeOverlap(activeTasks[i].scope, activeTasks[j].scope)) {
+            alerts.push({
+              level: 'danger',
+              text: 'Scope overlap between active tasks ' + safeDiagnosticId(activeTasks[i].id) + ' and ' + safeDiagnosticId(activeTasks[j].id) + '.',
+            });
+          }
+        }
+      }
+
+      return alerts;
+    }
+
+    // Thin convenience API matching team/lib/board.cjs signatures
+    function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
+      requireBoard(board);
+      return executeOperation(board, { op: 'claim', taskId, agentId, now, leaseMinutes });
+    }
+
+    function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
+      requireBoard(board);
+      return executeOperation(board, { op: 'heartbeat', agentId, now, leaseMinutes });
+    }
+
+    function transition(board, taskId, agentId, status, handoff, now = Date.now(), leaseMinutes = 120) {
+      requireBoard(board);
+      return executeOperation(board, { op: 'transition', taskId, agentId, status, handoff, now, leaseMinutes });
+    }
+
+    function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
+      requireBoard(board);
+      let taskId = taskIdOrOpts;
+      let actorId = leadId;
+      let ts = now;
+      if (isPlainObject(taskIdOrOpts)) {
+        taskId = taskIdOrOpts.taskId;
+        actorId = taskIdOrOpts.by !== undefined ? taskIdOrOpts.by : taskIdOrOpts.agentId;
+        ts = taskIdOrOpts.now !== undefined ? taskIdOrOpts.now : Date.now();
+      }
+      return executeOperation(board, { op: 'confirmDone', taskId, agentId: actorId, now: ts });
+    }
+
+    module.exports = {
+      spec,
+      compiled,
+      ContractError,
+      LEASE_WARN_MS,
+      STATUSES: spec.STATUSES,
+      DASHBOARD_STATUS_ORDER: spec.DASHBOARD_STATUS_ORDER,
+      TRANSITION_TABLE: spec.TRANSITION_TABLE,
+      TRANSITIONS_BY_FROM: spec.TRANSITIONS_BY_FROM,
+      hasLoneSurrogate,
+      parseJsonStrict,
+      canonicalJson,
+      cloneJsonValue,
+      canonicalScopeEntry,
+      scopeKey,
+      scopeKeys,
+      scopeOverlap,
+      parseRfc3339,
+      parseNow,
+      validNow,
+      validLeaseMinutes,
+      leaseExpired,
+      reservesScope,
+      scanTextDetailed,
+      scanText,
+      scanJsonValueDetailed,
+      scanJsonValue,
+      scanRawContentDetailed,
+      safeDiagnosticId,
+      prepareOperation,
+      validatePrepared,
+      commitPrepared,
+      executeOperation,
+      replayCommands,
+      replayTaskHistory,
+      validateBoard,
+      validateBoardContract: validateBoard,
+      validateRegistryContract,
+      validateLivePair,
+      parseBoardStrict,
+      parseRegistryStrict,
+      parseLivePairStrict,
+      parseCommandStrict,
+      parseHarnessEventStrict,
+      getLeaseState,
+      computeSupervisionAlerts,
+      claimTask,
+      heartbeat,
+      transition,
+      confirmDone,
+    };
+
+  });
+
+  __define("dashboard/client.cjs", function (module, exports, __require) {
+    /**
+     * Thin Dashboard Browser Client (Requirements 2, 4, 5 / I5, I6, I7).
+     * Consumes the shared contract module directly — zero private copies of
+     * strict JSON parsing, RFC3339 parsing, scope canonicalization/overlap,
+     * transition/history replay rules, secret scanning, or supervision alerts.
+     */
+
+    const contract = __require("contract/index.cjs");
+    const EXAMPLE_BOARD = __require("__example_board__");
+
+    const STATUSES = contract.DASHBOARD_STATUS_ORDER;
+    const LIVE_BOARD_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/board.json';
+    const LIVE_REGISTRY_URL = 'https://raw.githubusercontent.com/mrbit4578/muse2026/main/team/registry.json';
+    const AUTO_REFRESH_MS = 60000;
+    const REFRESH_COALESCE_MS = 1000;
+    const TICK_MS = 5000;
+    const STALE_AFTER_MS = 90000;
+
+    let sourceMode = 'example'; // live | stale | example | custom | error
+    let lastLiveBoard = null;
+    let lastLiveAt = null;
+    let lastFetchFailed = false;
+    let currentBoard = null;
+    let textareaDirty = false;
+    let fetchGeneration = 0;
+
+    const dataSourceBadge = document.getElementById('data-source-badge');
+    const statusSummaryEl = document.getElementById('status-summary');
+    const alertsListEl = document.getElementById('alerts-list');
+    const agentsListEl = document.getElementById('agents-list');
+    const tasksListEl = document.getElementById('tasks-list');
+    const jsonInputEl = document.getElementById('board-json-input');
+    const loadBtn = document.getElementById('load-board-btn');
+    const resetBtn = document.getElementById('reset-board-btn');
+    const lastUpdatedEl = document.getElementById('last-updated');
+    const errorEl = document.getElementById('loader-error');
+
+    function clearEl(el) {
+      while (el.firstChild) {
+        el.removeChild(el.firstChild);
+      }
+    }
+
+    function makeEl(tag, className, text) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined && text !== null) el.textContent = String(text);
+      return el;
+    }
+
+    function validateDashboardIntake(board) {
+      if (contract.scanJsonValue(board)) {
+        return ['secret-like value rejected (content withheld)'];
+      }
+      const struct = contract.compiled.validateBoardStruct(board, { requireCanonicalScope: true });
+      const errors = contract.validateBoard(board, Date.now(), {
+        requireVersion: true,
+        requireCanonicalScope: true,
+        requireRootHistory: true,
+        allowActiveScopeConflicts: true,
+      });
+      if (!struct.ok && errors.length === 0) {
+        return ['compiled contract violation: ' + struct.code + ' at ' + struct.field];
+      }
+      return errors;
+    }
+
+    async function readResponseStrictJson(res) {
+      if (typeof res.text === 'function') {
+        const rawText = await res.text();
+        return contract.parseJsonStrict(rawText);
+      }
+      if (typeof res.json === 'function') {
+        const obj = await res.json();
+        return contract.parseJsonStrict(contract.canonicalJson(obj));
+      }
+      throw new contract.ContractError('INVALID_RESPONSE_BODY', 'strict_json', '$', 'Fetch response missing readable body');
+    }
+
+    function renderBoard(board, mode) {
+      sourceMode = mode;
+      currentBoard = board;
+      const nowMs = Date.now();
+      const agents = Array.isArray(board.agents) ? board.agents : [];
+      const tasks = Array.isArray(board.tasks) ? board.tasks : [];
+
+      const liveAgeMs = lastLiveAt ? Math.max(0, nowMs - lastLiveAt) : null;
+      const staleByAge = (mode === 'live' || mode === 'stale') && liveAgeMs !== null && liveAgeMs > STALE_AFTER_MS;
+      const effectiveMode = staleByAge ? 'stale' : (mode === 'stale' ? 'live' : mode);
+      dataSourceBadge.className = effectiveMode === 'live' ? 'badge badge-live-data' : 'badge badge-example';
+      dataSourceBadge.textContent = effectiveMode === 'live'
+        ? 'Live Data (team/board.json)' + (lastFetchFailed ? ' — refresh failed, showing last good snapshot' : '')
+        : effectiveMode === 'stale'
+          ? 'Live Data STALE (team/board.json) — data older than ' + Math.round(STALE_AFTER_MS / 1000) + 's' + (lastFetchFailed ? ', refresh failed' : '')
+          : effectiveMode === 'custom'
+            ? 'Custom Data (pasted JSON)'
+            : effectiveMode === 'error'
+              ? 'Live board unavailable — refresh failed, no live snapshot (showing example)'
+              : 'Example Data (team/board.example.json) — live board unavailable';
+
+      if (lastUpdatedEl) {
+        lastUpdatedEl.textContent = (effectiveMode === 'live' || effectiveMode === 'stale') && lastLiveAt
+          ? 'updated ' + new Date(lastLiveAt).toLocaleTimeString() + ' · age ' + Math.max(0, Math.round(liveAgeMs / 1000)) + 's · auto-refresh 60s'
+          : (effectiveMode === 'custom' ? 'custom data — auto-refresh paused' : 'retrying live every 60s');
+      }
+
+      clearEl(statusSummaryEl);
+      const counts = {};
+      for (const s of STATUSES) counts[s] = 0;
+      for (const t of tasks) {
+        if (t && typeof t.status === 'string' && Object.prototype.hasOwnProperty.call(counts, t.status)) {
+          counts[t.status] += 1;
+        }
+      }
+      for (const s of STATUSES) {
+        const card = makeEl('div', 'stat-card');
+        card.appendChild(makeEl('div', 'stat-label', s));
+        card.appendChild(makeEl('div', 'stat-value', counts[s]));
+        statusSummaryEl.appendChild(card);
+      }
+
+      clearEl(alertsListEl);
+      const alerts = contract.computeSupervisionAlerts(board, nowMs);
+      if (alerts.length === 0) {
+        alertsListEl.appendChild(makeEl('li', 'alert-item alert-ok', 'No supervision alerts.'));
+      } else {
+        for (const a of alerts) {
+          const cls = a.level === 'danger' ? 'alert-item alert-danger' : 'alert-item alert-warn';
+          alertsListEl.appendChild(makeEl('li', cls, a.text));
+        }
+      }
+
+      clearEl(agentsListEl);
+      if (agents.length === 0) {
+        agentsListEl.appendChild(makeEl('div', 'badge badge-muted', 'No agents defined'));
+      } else {
+        for (const ag of agents) {
+          const pill = makeEl('div', 'agent-pill');
+          pill.appendChild(makeEl('span', 'mono', ag && ag.id ? ag.id : '(unknown)'));
+          const role = ag && ag.role ? ag.role : 'unknown';
+          const roleCls = role === 'team_lead' ? 'badge badge-lead' : 'badge badge-member';
+          pill.appendChild(makeEl('span', roleCls, role));
+          agentsListEl.appendChild(pill);
+        }
+      }
+
+      clearEl(tasksListEl);
+      if (tasks.length === 0) {
+        tasksListEl.appendChild(makeEl('div', 'card', 'No tasks on board.'));
+      } else {
+        for (const t of tasks) {
+          if (!t || typeof t !== 'object') continue;
+          const card = makeEl('article', 'task-card');
+
+          const head = makeEl('div', 'task-head');
+          head.appendChild(makeEl('span', 'mono', t.id || '(no-id)'));
+          const statusCls = t.status === 'done'
+            ? 'badge badge-ok'
+            : t.status === 'blocked'
+              ? 'badge badge-danger'
+              : 'badge';
+          head.appendChild(makeEl('span', statusCls, t.status || 'unknown'));
+          card.appendChild(head);
+
+          card.appendChild(makeEl('h3', 'task-title', t.title || '(untitled)'));
+
+          const meta = makeEl('div', 'task-meta');
+          meta.appendChild(makeEl('span', 'badge badge-muted', 'project: ' + (t.project || 'none')));
+          const ownerLabel = t.owner === null || t.owner === undefined ? 'unclaimed' : t.owner;
+          meta.appendChild(makeEl('span', t.owner ? 'badge badge-member' : 'badge badge-warn', 'owner: ' + ownerLabel));
+          const lease = contract.getLeaseState(t, nowMs);
+          const leaseCls = t.status === 'review'
+            ? 'badge badge-warn'
+            : lease.state === 'live'
+              ? 'badge badge-ok'
+              : lease.state === 'expiring'
+                ? 'badge badge-warn'
+                : t.status === 'blocked' && (lease.state === 'expired' || lease.state === 'none')
+                  ? 'badge badge-warn'
+                  : t.status === 'in_progress' && lease.state === 'expired'
+                    ? 'badge badge-warn'
+                    : (lease.state === 'expired' || lease.state === 'invalid')
+                      ? 'badge badge-danger'
+                      : 'badge badge-muted';
+          meta.appendChild(makeEl('span', leaseCls, t.status === 'review'
+            ? 'lease: awaiting lead'
+            : t.status === 'blocked' && lease.state === 'none'
+              ? 'lease: none — scope not reserved'
+              : t.status === 'in_progress' && lease.state === 'expired'
+                ? 'lease: overdue'
+                : lease.label));
+          const historyCount = Array.isArray(t.history) ? t.history.length : 0;
+          meta.appendChild(makeEl('span', 'badge badge-muted', 'history: ' + historyCount));
+          card.appendChild(meta);
+
+          const scopeWrap = makeEl('div');
+          scopeWrap.appendChild(makeEl('div', 'task-block-label', 'Scope'));
+          const scopeChips = makeEl('div', 'chip-list');
+          const scopeList = Array.isArray(t.scope) ? t.scope : [];
+          if (scopeList.length === 0) {
+            scopeChips.appendChild(makeEl('span', 'chip', '(empty)'));
+          } else {
+            for (const s of scopeList) {
+              scopeChips.appendChild(makeEl('span', 'chip', s));
+            }
+          }
+          scopeWrap.appendChild(scopeChips);
+          card.appendChild(scopeWrap);
+
+          if (Array.isArray(t.acceptance) && t.acceptance.length > 0) {
+            const accWrap = makeEl('div');
+            accWrap.appendChild(makeEl('div', 'task-block-label', 'Acceptance'));
+            const ul = makeEl('ul', 'plain-list');
+            for (const item of t.acceptance) {
+              ul.appendChild(makeEl('li', null, item));
+            }
+            accWrap.appendChild(ul);
+            card.appendChild(accWrap);
+          }
+
+          if (t.handoff && typeof t.handoff === 'object') {
+            const hoWrap = makeEl('div', 'handoff-box');
+            hoWrap.appendChild(makeEl('div', 'task-block-label', 'Handoff / Evidence'));
+            if (t.handoff.summary) hoWrap.appendChild(makeEl('div', null, 'Summary: ' + t.handoff.summary));
+            if (t.handoff.evidence) hoWrap.appendChild(makeEl('div', null, 'Evidence: ' + t.handoff.evidence));
+            if (t.handoff.nextStep) hoWrap.appendChild(makeEl('div', null, 'Next: ' + t.handoff.nextStep));
+            card.appendChild(hoWrap);
+          }
+
+          tasksListEl.appendChild(card);
+        }
+      }
+    }
+
+    function showError(msg) {
+      errorEl.textContent = msg;
+      errorEl.classList.remove('hidden');
+    }
+
+    function clearError() {
+      errorEl.textContent = '';
+      errorEl.classList.add('hidden');
+    }
+
+    loadBtn.addEventListener('click', function () {
+      clearError();
+      const raw = jsonInputEl.value.trim();
+      if (!raw) {
+        showError('Please paste a board JSON object before loading.');
+        return;
+      }
+      let parsed;
+      try {
+        parsed = contract.parseJsonStrict(raw);
+      } catch (err) {
+        const code = err && typeof err.code === 'string' ? err.code : 'PARSE_ERROR';
+        showError('Invalid board rejected (strict JSON: ' + code + '). Previous data kept.');
+        return;
+      }
+      const intakeErrors = validateDashboardIntake(parsed);
+      if (intakeErrors.length > 0) {
+        showError('Invalid board rejected (' + intakeErrors.join('; ') + '). Previous data kept.');
+        return;
+      }
+      fetchGeneration += 1;
+      cancelInFlight();
+      textareaDirty = false;
+      renderBoard(parsed, 'custom');
+    });
+
+    let liveFetchInFlight = false;
+    let liveRetryPending = false;
+    let activeController = null;
+    let lastFetchStartedAt = -Infinity;
+
+    function cancelInFlight() {
+      liveRetryPending = false;
+      if (activeController) {
+        try { activeController.abort(); } catch (_e) { /* already settled */ }
+        activeController = null;
+      }
+    }
+
+    function writeTextarea(board) {
+      if (!textareaDirty) jsonInputEl.value = contract.canonicalJson(board, 2);
+    }
+
+    function refreshLive() {
+      if (document.hidden || sourceMode === 'custom' || liveFetchInFlight) return;
+      const sinceStart = Date.now() - lastFetchStartedAt;
+      if (sinceStart >= 0 && sinceStart < REFRESH_COALESCE_MS) return;
+      loadLiveOrFallback();
+    }
+
+    async function loadLiveOrFallback() {
+      if (sourceMode === 'custom') return;
+      if (liveFetchInFlight) { liveRetryPending = true; return; }
+      const generation = fetchGeneration;
+      lastFetchStartedAt = Date.now();
+      liveFetchInFlight = true;
+      clearError();
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      activeController = controller;
+      const timer = controller ? setTimeout(function () { controller.abort(); }, 8000) : null;
+      try {
+        const [res, regRes] = await Promise.all([
+          fetch(LIVE_BOARD_URL, { cache: 'no-store', signal: controller ? controller.signal : undefined }),
+          fetch(LIVE_REGISTRY_URL, { cache: 'no-store', signal: controller ? controller.signal : undefined }),
+        ]);
+        if (!res.ok || !regRes.ok) throw new Error('HTTP status error');
+        const parsed = await readResponseStrictJson(res);
+        const registry = await readResponseStrictJson(regRes);
+        const pairFailure = contract.validateLivePair(parsed, registry, Date.now(), {
+          requireRootHistory: true,
+          allowActiveScopeConflicts: true,
+        });
+        if (pairFailure !== null) throw new Error('Contract mismatch');
+        if (generation !== fetchGeneration || sourceMode === 'custom') return;
+        lastLiveBoard = parsed;
+        lastLiveAt = Date.now();
+        lastFetchFailed = false;
+        writeTextarea(parsed);
+        renderBoard(parsed, 'live');
+        return;
+      } catch (_err) {
+        if (generation !== fetchGeneration || sourceMode === 'custom') return;
+        lastFetchFailed = true;
+        if (lastLiveBoard && lastLiveAt) {
+          if (!textareaDirty) jsonInputEl.value = contract.canonicalJson(lastLiveBoard, 2);
+          renderBoard(lastLiveBoard, 'stale');
+          return;
+        }
+        if (!textareaDirty) jsonInputEl.value = contract.canonicalJson(EXAMPLE_BOARD, 2);
+        renderBoard(EXAMPLE_BOARD, 'error');
+      } finally {
+        if (timer) clearTimeout(timer);
+        liveFetchInFlight = false;
+        if (activeController === controller) activeController = null;
+        const retry = liveRetryPending;
+        liveRetryPending = false;
+        if (retry && sourceMode !== 'custom') loadLiveOrFallback();
+      }
+    }
+
+    jsonInputEl.addEventListener('input', function () { textareaDirty = true; });
+
+    resetBtn.addEventListener('click', function () {
+      fetchGeneration += 1;
+      cancelInFlight();
+      textareaDirty = false;
+      clearError();
+      if (lastLiveBoard && lastLiveAt) {
+        jsonInputEl.value = contract.canonicalJson(lastLiveBoard, 2);
+        renderBoard(lastLiveBoard, 'stale');
+      } else {
+        jsonInputEl.value = contract.canonicalJson(EXAMPLE_BOARD, 2);
+        renderBoard(EXAMPLE_BOARD, 'error');
+      }
+      loadLiveOrFallback();
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden || sourceMode === 'custom') return;
+      if (currentBoard) renderBoard(currentBoard, sourceMode);
+      refreshLive();
+    });
+
+    renderBoard(EXAMPLE_BOARD, 'example');
+    loadLiveOrFallback();
+    setInterval(refreshLive, AUTO_REFRESH_MS);
+    setInterval(function () {
+      if (currentBoard) renderBoard(currentBoard, sourceMode);
+    }, TICK_MS);
+
+  });
+
+  __require("dashboard/client.cjs");
+}());
+  </script>
+</body>
+</html>
