@@ -165,6 +165,8 @@ function switchTab(tabId) {
 }
 
 let teamToken = '';
+let teamAuthenticated = false;
+let teamActor = '';
 let teamState;
 let teamBusy = false;
 
@@ -224,7 +226,9 @@ async function loadTeamBoard(action, fields = {}) {
     const tasks = Object.values(teamState.tasksByStatus || {}).flat();
     selector.replaceChildren(...tasks.map(task => new Option(task.id + ' · ' + task.title, task.id)));
     if (tasks.some(task => task.id === selected)) selector.value = selected;
-    identity.textContent = teamState.agentId ? teamState.agentId + ' · v' + teamState.version : 'Chưa xác thực';
+    identity.textContent = teamAuthenticated && teamActor
+      ? teamActor + ' · v' + (teamState.board?.version ?? teamState.version ?? '?')
+      : (teamState.agentId ? teamState.agentId + ' · v' + teamState.version : 'Chưa xác thực');
   } catch (err) {
     teamState = null;
     identity.textContent = 'Cần làm mới bảng';
@@ -232,7 +236,7 @@ async function loadTeamBoard(action, fields = {}) {
     feedback.textContent = err.message;
     container.innerHTML = '';
   } finally {
-    actions.disabled = !teamState?.readId || teamState.blocked;
+    actions.disabled = !(teamAuthenticated || teamState?.readId) || Boolean(teamState?.blocked);
     teamBusy = false;
   }
 }
@@ -241,17 +245,70 @@ document.addEventListener('DOMContentLoaded', () => {
   const btn = document.getElementById('btnRefreshTeamBoard');
   if (!btn) return;
   btn.addEventListener('click', () => loadTeamBoard());
-  document.getElementById('teamLogin').addEventListener('submit', event => {
+  document.getElementById('teamLogin').addEventListener('submit', async event => {
     event.preventDefault();
     if (teamBusy) return;
     const input = document.getElementById('teamToken');
-    teamToken = input.value.trim();
-    input.value = '';
+    const feedback = document.getElementById('teamFeedback');
+    const identity = document.getElementById('teamIdentity');
+    const actions = document.getElementById('teamActions');
+    const candidate = input.value.trim();
+    if (!candidate) {
+      teamToken = '';
+      teamAuthenticated = false;
+      teamActor = '';
+      if (feedback) { feedback.dataset.error = 'true'; feedback.textContent = 'Vui lòng nhập khóa thành viên.'; }
+      if (actions) actions.disabled = true;
+      return;
+    }
+    teamBusy = true;
+    try {
+      const gRes = await fetch('/api/team/board', { cache: 'no-store' });
+      const gData = await gRes.json();
+      const expectedRevision = gData.board?.version ?? gData.version;
+      const pRes = await fetch('/api/team/board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + candidate },
+        body: JSON.stringify({ action: 'heartbeat', expectedRevision }),
+      });
+      const pData = await pRes.json().catch(() => ({}));
+      if (!pRes.ok || !pData.ok) {
+        teamToken = '';
+        teamAuthenticated = false;
+        teamActor = '';
+        if (identity) identity.textContent = 'Chưa xác thực';
+        if (feedback) {
+          feedback.dataset.error = 'true';
+          feedback.textContent = pRes.status === 401 ? 'Khóa không hợp lệ (401).' : (pData.error || 'Lỗi xác thực.');
+        }
+        if (actions) actions.disabled = true;
+        return;
+      }
+      teamToken = candidate;
+      teamAuthenticated = true;
+      teamActor = pData.actor || '';
+      input.value = '';
+      if (feedback) {
+        feedback.dataset.error = 'false';
+        feedback.textContent = 'Đã kết nối: ' + (teamActor || 'member') + ' · v' + pData.version;
+      }
+    } catch (err) {
+      teamToken = '';
+      teamAuthenticated = false;
+      teamActor = '';
+      if (feedback) { feedback.dataset.error = 'true'; feedback.textContent = 'Lỗi kết nối: ' + err.message; }
+      if (actions) actions.disabled = true;
+      return;
+    } finally {
+      teamBusy = false;
+    }
     loadTeamBoard();
   });
   document.getElementById('teamLogout').addEventListener('click', () => {
     if (teamBusy) return;
     teamToken = '';
+    teamAuthenticated = false;
+    teamActor = '';
     loadTeamBoard();
   });
   document.getElementById('teamActions').addEventListener('submit', event => {
@@ -2664,4 +2721,32 @@ async function wakeCloudVmAndRenew() {
     btn.disabled = false;
     btn.innerHTML = '🛡️ <strong>Giữ Phiên 48h & Wake VM</strong><div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">Gia hạn hatch_vml & VM</div>';
   }
+}
+
+function copyCreatedMemberToken() {
+  const el = document.getElementById('createdMemberToken');
+  if (el && el.value && navigator.clipboard) navigator.clipboard.writeText(el.value);
+}
+
+async function createMemberKey() {
+  const token = document.getElementById('teamBearerToken')?.value?.trim() || '';
+  const memberId = document.getElementById('newMemberId')?.value?.trim() || '';
+  const role = document.getElementById('newMemberRole')?.value || 'member';
+  const displayName = document.getElementById('newMemberDisplayName')?.value?.trim() || '';
+  const box = document.getElementById('createdKeyBox');
+  const out = document.getElementById('createdMemberToken');
+  if (box) box.style.display = 'none';
+  if (out) out.value = '';
+  const g = await fetch('/api/team/board').then((r) => r.json());
+  const expectedRevision = g.board?.version ?? g.version;
+  const res = await fetch('/api/team/board', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action: 'create_member_key', expectedRevision, memberId, role, displayName }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) { alert(data.error || res.status); return; }
+  if (out) out.value = data.token;
+  if (box) box.style.display = 'block';
+  await loadTeamBoard();
 }
