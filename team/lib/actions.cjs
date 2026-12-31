@@ -1,6 +1,6 @@
 'use strict';
 const fs = require('node:fs');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { createHash, randomUUID, timingSafeEqual } = require('node:crypto');
 const { createBoardControl, validateBoard } = require('./board.cjs');
 
 function reject(status, message) {
@@ -8,18 +8,28 @@ function reject(status, message) {
 }
 
 function credentials() {
-  return new Map([
-    ['muse.mrbit', process.env.MUSE_TEAM_MRBIT_TOKEN],
-    ['muse.h', process.env.MUSE_TEAM_H_TOKEN],
-    ['muse.sro', process.env.MUSE_TEAM_SRO_TOKEN],
-  ].filter(([, token]) => token && !/\s/.test(token)));
+  const entries = [
+    ['muse.mrbit', process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_MRBIT_TOKEN],
+    ['muse.h', process.env.MUSE_TEAM_H_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN],
+    ['muse.sro', process.env.MUSE_TEAM_SRO_TOKEN_HASH, process.env.MUSE_TEAM_SRO_TOKEN],
+  ];
+  return new Map(entries.map(([id, hash, plain]) => {
+    if (hash && /^[a-f0-9]{64}$/i.test(hash.trim())) return [id, `sha256:${hash.trim().toLowerCase()}`];
+    if (plain && !/\s/.test(plain)) return [id, `plain:${plain}`];
+    return [id, null];
+  }).filter(([, v]) => v));
 }
 
 function identify(req, keys) {
   const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || '')?.[1];
   if (!token) reject(401, 'Team bearer token required');
-  const matches = [...keys].filter(([, value]) =>
-    Buffer.byteLength(value) === Buffer.byteLength(token) && timingSafeEqual(Buffer.from(value), Buffer.from(token)));
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  const matches = [...keys].filter(([, value]) => {
+    const candidate = value.startsWith('sha256:') ? tokenHash : token;
+    const expected = value.replace(/^(sha256:|plain:)/, '');
+    return Buffer.byteLength(expected) === Buffer.byteLength(candidate)
+      && timingSafeEqual(Buffer.from(expected), Buffer.from(candidate));
+  });
   if (matches.length !== 1) reject(403, 'Unknown or ambiguous team identity');
   return matches[0][0];
 }
@@ -180,4 +190,4 @@ function createTeamGate() {
   return { handle, reset() { current = null; } };
 }
 
-module.exports = { createTeamGate };
+module.exports = { createTeamGate, credentials, identify };

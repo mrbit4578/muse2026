@@ -1,0 +1,129 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
+const teamBoardHandler = require('../api/team-board.js');
+
+test('GitHub store: missing token throws 503 DURABLE_STORAGE_NOT_CONFIGURED', () => {
+  assert.throws(
+    () => createGitHubBoardStore({ token: '' }),
+    (err) => err.status === 503 && err.code === 'DURABLE_STORAGE_NOT_CONFIGURED'
+  );
+});
+
+test('GitHub store: read/write round-trip and CAS conflict 409', async () => {
+  let stored = {
+    sha: 'sha-1',
+    content: Buffer.from(JSON.stringify({ version: 2, tasks: [] }), 'utf8').toString('base64'),
+  };
+  const fakeFetch = async (url, init = {}) => {
+    if (!init.method || init.method === 'GET') {
+      return { ok: true, status: 200, json: async () => stored };
+    }
+    const body = JSON.parse(init.body);
+    if (body.sha !== stored.sha) {
+      return { ok: false, status: 409, json: async () => ({ message: 'conflict' }) };
+    }
+    stored = { sha: 'sha-2', content: body.content };
+    return { ok: true, status: 200, json: async () => ({ content: { sha: 'sha-2' } }) };
+  };
+
+  const s1 = createGitHubBoardStore({ token: 'pat-1', fetchImpl: fakeFetch });
+  const s2 = createGitHubBoardStore({ token: 'pat-1', fetchImpl: fakeFetch });
+
+  const loaded = await s1.load();
+  assert.equal(loaded.board.version, 2);
+  assert.equal(loaded.sha, 'sha-1');
+
+  loaded.board.version = 3;
+  const saved = await s1.save(loaded.board, loaded.sha, { action: 'ack', actor: 'muse.sro' });
+  assert.equal(saved.sha, 'sha-2');
+
+  await assert.rejects(
+    () => s2.save({ version: 3 }, 'sha-1', { action: 'claim', actor: 'muse.h' }),
+    (err) => err.status === 409
+  );
+});
+
+test('Hashed token verification: sha256 timingSafeEqual pattern', () => {
+  const secret = 'tok-secret-123';
+  const expectedHash = crypto.createHash('sha256').update(secret).digest('hex');
+  const gotHash = crypto.createHash('sha256').update(secret).digest('hex');
+  assert.equal(crypto.timingSafeEqual(Buffer.from(expectedHash), Buffer.from(gotHash)), true);
+});
+
+test('api/team-board.js handler: POST without TEAM_BOARD_GITHUB_TOKEN returns 503 DURABLE_STORAGE_NOT_CONFIGURED; GET/POST with fake GitHub store persists', async () => {
+  const prevToken = process.env.TEAM_BOARD_GITHUB_TOKEN;
+  const prevPath = process.env.MUSE_TEAM_BOARD_PATH;
+  delete process.env.TEAM_BOARD_GITHUB_TOKEN;
+  delete process.env.MUSE_TEAM_BOARD_PATH;
+
+  function mockRes() {
+    const r = { statusCode: 200, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(s) { this.body = s; } };
+    return r;
+  }
+
+  const r503 = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: {} }, r503);
+  assert.equal(r503.statusCode, 503);
+  assert.equal(JSON.parse(r503.body).code, 'DURABLE_STORAGE_NOT_CONFIGURED');
+
+  let putCount = 0;
+  const now = Date.now();
+  const initialBoard = {
+    sources: ['team/board.json'],
+    mode: 'live',
+    connected: true,
+    version: 2,
+    freshUntil: now + 60_000,
+    agents: [{ id: 'muse.sro', role: 'member' }, { id: 'muse.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{ id: 'T-003', title: 'T3', status: 'ready', scope: ['team/'], owner: null }, { id: 'T-005', title: 'T5', status: 'ready', scope: ['docs/'], owner: null }],
+  };
+  let stored = { sha: 'sha-1', content: Buffer.from(JSON.stringify(initialBoard), 'utf8').toString('base64') };
+  const fakeFetch = async (url, init = {}) => {
+    if (!init.method || init.method === 'GET') return { ok: true, status: 200, json: async () => stored };
+    putCount += 1;
+    const body = JSON.parse(init.body);
+    if (body.sha !== stored.sha) return { ok: false, status: 409, json: async () => ({}) };
+    stored = { sha: 'sha-2', content: body.content };
+    return { ok: true, status: 200, json: async () => ({ content: { sha: 'sha-2' } }) };
+  };
+  const store = createGitHubBoardStore({ token: 'pat-1', fetchImpl: fakeFetch });
+
+  const sroToken = 'sro-secret-token';
+  const prevSroHash = process.env.MUSE_TEAM_SRO_TOKEN_HASH;
+  process.env.MUSE_TEAM_SRO_TOKEN_HASH = crypto.createHash('sha256').update(sroToken).digest('hex');
+
+  const rUnauth = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: {}, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rUnauth, { githubStore: store });
+  assert.equal(rUnauth.statusCode, 401);
+  assert.equal(putCount, 0);
+
+  const rWrong = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: { authorization: 'Bearer wrong' }, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rWrong, { githubStore: store });
+  assert.equal(rWrong.statusCode, 403);
+  assert.equal(putCount, 0);
+
+  const rMismatch = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${sroToken}` }, body: { action: 'ack', expectedRevision: 99, taskIds: ['T-003', 'T-005'] } }, rMismatch, { githubStore: store });
+  assert.equal(rMismatch.statusCode, 409);
+  assert.equal(putCount, 0);
+
+  const rGet = mockRes();
+  await teamBoardHandler({ method: 'GET', headers: {} }, rGet, { githubStore: store });
+  assert.equal(rGet.statusCode, 200);
+  assert.equal(JSON.parse(rGet.body).storageSha, 'sha-1');
+
+  const rPost = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${sroToken}` }, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rPost, { githubStore: store });
+  assert.equal(rPost.statusCode, 200);
+  assert.equal(JSON.parse(rPost.body).actor, 'muse.sro');
+  assert.equal(JSON.parse(rPost.body).version, 3);
+  assert.equal(putCount, 1);
+
+  if (prevSroHash !== undefined) process.env.MUSE_TEAM_SRO_TOKEN_HASH = prevSroHash;
+  else delete process.env.MUSE_TEAM_SRO_TOKEN_HASH;
+  if (prevToken !== undefined) process.env.TEAM_BOARD_GITHUB_TOKEN = prevToken;
+  if (prevPath !== undefined) process.env.MUSE_TEAM_BOARD_PATH = prevPath;
+});

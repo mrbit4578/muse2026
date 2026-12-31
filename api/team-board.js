@@ -2,7 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
-const { createTeamGate } = require('../team/lib/actions.cjs');
+const { createTeamGate, credentials, identify } = require('../team/lib/actions.cjs');
+const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
 const gate = createTeamGate();
 
 const CANONICAL_SOURCE = 'team/board.json';
@@ -145,15 +146,64 @@ function loadTeamBoardState(options = {}) {
   return gate.handle(options.req, boardPath, raw, board, state);
 }
 
-module.exports = function teamBoardHandler(req, res) {
+module.exports = async function teamBoardHandler(req, res, options = {}) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'POST'].includes(req.method)) {
     res.statusCode = 405;
     return res.end(JSON.stringify({ ok: false, error: 'GET or POST required' }));
   }
+  const store = options.githubStore || (process.env.TEAM_BOARD_GITHUB_TOKEN ? createGitHubBoardStore() : null);
+  if (req.method === 'POST' && !store && !options.boardPath && !process.env.MUSE_TEAM_BOARD_PATH) {
+    res.statusCode = 503;
+    return res.end(JSON.stringify({ ok: false, code: 'DURABLE_STORAGE_NOT_CONFIGURED', error: 'TEAM_BOARD_GITHUB_TOKEN is not configured' }));
+  }
   try {
-    const state = loadTeamBoardState({ req });
+    if (store) {
+      const { board, sha } = await store.load();
+      if (req.method === 'GET') {
+        res.statusCode = 200;
+        return res.end(JSON.stringify({ ok: true, board, storageSha: sha, blocked: false }));
+      }
+      const actor = identify(req, credentials());
+      const body = req.body || {};
+      if (body.expectedRevision === undefined || body.expectedRevision === null || !Number.isSafeInteger(Number(body.expectedRevision))) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ ok: false, error: 'expectedRevision (integer) is required' }));
+      }
+      if (Number(body.expectedRevision) !== board.version) {
+        res.statusCode = 409;
+        return res.end(JSON.stringify({ ok: false, error: `Revision mismatch: expected ${body.expectedRevision}, current is ${board.version}` }));
+      }
+      const now = Date.now();
+      const errs = validateBoard(board, now);
+      if (errs.length) {
+        res.statusCode = 422;
+        return res.end(JSON.stringify({ ok: false, error: errs.join('; ') }));
+      }
+      const next = structuredClone(board);
+      const agent = (next.agents || []).find((a) => normalizeIdentity(a.id) === actor);
+      if (!agent) {
+        res.statusCode = 403;
+        return res.end(JSON.stringify({ ok: false, error: `unknown agent: ${actor}` }));
+      }
+      if (body.action === 'ack') {
+        const taskIds = Array.isArray(body.taskIds) ? [...new Set(body.taskIds.map(String))] : [];
+        if (!taskIds.length) throw Object.assign(new Error('ACK requires non-empty taskIds'), { status: 400 });
+        agent.boardAck = { event: 'board_ack', version: next.version, taskIds };
+      } else if (body.action === 'heartbeat') {
+        if (!next.heartbeats || typeof next.heartbeats !== 'object') next.heartbeats = {};
+        next.heartbeats[actor] = new Date(now).toISOString();
+      } else {
+        throw Object.assign(new Error(`unsupported action: ${body.action}`), { status: 400 });
+      }
+      next.freshUntil = now + 24 * 3600 * 1000;
+      next.version = (next.version || 1) + 1;
+      const saved = await store.save(next, sha, { action: body.action, taskId: body.taskId, actor });
+      res.statusCode = 200;
+      return res.end(JSON.stringify({ ok: true, actor, version: next.version, storageSha: saved.sha }));
+    }
+    const state = loadTeamBoardState({ req, ...options });
     if (!state.ok) gate.reset();
     res.statusCode = state.missing ? 404 : (state.ok ? 200 : 500);
     res.end(JSON.stringify(state));
@@ -161,7 +211,7 @@ module.exports = function teamBoardHandler(req, res) {
     const storage = Boolean(err.code && !err.status);
     const conflict = /board revision mismatch|stale board view|stale write/.test(err.message);
     res.statusCode = err.status || (storage ? 503 : conflict ? 409 : 400);
-    res.end(JSON.stringify({ ok: false, error: storage ? 'Board storage unavailable' : err.message }));
+    res.end(JSON.stringify({ ok: false, code: err.code, error: storage ? 'Board storage unavailable' : err.message }));
   }
 };
 
