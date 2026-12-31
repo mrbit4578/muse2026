@@ -9,8 +9,10 @@ const NOW = Date.parse('2026-12-31T00:00:00Z');
 function makeBoard(overrides = {}) {
   return {
     sources: ['team/board.json'],
+    mode: 'live',
+    connected: true,
     version: 1,
-    freshUntil: NOW + 3600_000,
+    freshUntil: NOW + 60_000,
     agents: [
       { id: 'muse.mrbit', role: 'team_lead' },
       { id: 'muse.h', role: 'member' },
