@@ -101,3 +101,27 @@ test('vercel.json includes team/board.json and team/lib/** for server.js bundle'
   assert.ok(includeFiles.includes('team/board.json'), 'team/board.json must be in includeFiles');
   assert.ok(includeFiles.includes('team/lib/**'), 'team/lib/** must be in includeFiles');
 });
+
+test('public/app.js keeps /api/team/board same-origin while rewriting other /api/ paths', () => {
+  const vm = require('node:vm');
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const fetchMatch = appSrc.match(/const ROUTER_BASE[\s\S]*?window\.fetch = function[\s\S]*?\};/);
+  assert.ok(fetchMatch, 'fetch override block must exist in public/app.js');
+  const calls = [];
+  const ctx = {
+    window: {
+      MUSE_ROUTER_URL: 'https://router.example.com/',
+      location: { origin: 'https://app.example.com' },
+      fetch: (url) => { calls.push(url); return Promise.resolve(); },
+    },
+  };
+  vm.runInNewContext(fetchMatch[0], ctx);
+  ctx.window.fetch('/api/team/board');
+  ctx.window.fetch('/api/team/board?t=1');
+  ctx.window.fetch('/api/accounts');
+  assert.deepEqual(calls, [
+    '/api/team/board',
+    '/api/team/board?t=1',
+    'https://router.example.com/api/accounts',
+  ]);
+});

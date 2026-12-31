@@ -18,7 +18,7 @@ function routerOrigin() {
 // All same-origin API calls in the dashboard go through the configured router.
 const nativeFetch = window.fetch.bind(window);
 window.fetch = function (input, init) {
-  if (typeof input === 'string' && input.startsWith('/api/')) {
+  if (typeof input === 'string' && input.startsWith('/api/') && !/^\/api\/team\/board(?:\?|$)/.test(input)) {
     input = apiUrl(input);
   }
   return nativeFetch(input, init);
