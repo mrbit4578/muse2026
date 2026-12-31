@@ -363,6 +363,19 @@ select:focus {
   margin-top: 6px;
 }
 
+#tab-team .team-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin: 12px 0; }
+#tab-team label { flex: 1 1 190px; font-size: 14px; }
+#tab-team :is(input, textarea, select) { display: block; padding: 10px; margin-top: 5px; }
+#tab-team option { background: var(--bg-main); }
+#teamActions { min-width: 0; margin: 16px 0; border: 1px solid var(--border-glow); padding: 12px; border-radius: var(--radius-sm); }
+#teamActions summary { cursor: pointer; padding: 8px 0; }
+#teamActions button:disabled { opacity: .5; cursor: not-allowed; }
+#teamIdentity, #teamFeedback { color: var(--primary); }
+#tab-team [role=alert], #teamFeedback[data-error=true] { color: #fda4af; }
+#teamBoardContainer { overflow-wrap: anywhere; overflow-x: auto; }
+#teamBoardContainer :is(li, h3, h4, th, td) { padding: 6px; text-align: left; }
+#teamBoardContainer .team-meta { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+
 /* Buttons */
 .btn-primary {
   width: 100%;
@@ -1379,4 +1392,3 @@ select:focus {
   font-size: 13px;
   color: #e2e8f0;
 }
-

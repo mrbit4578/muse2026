@@ -248,6 +248,89 @@ function requireIndependent(task, id) {
   }
 }
 
+function requiredText(value, field) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(field + ' required');
+  return value.trim();
+}
+
+function taskScope(scope) {
+  const keys = scopeKeys(scope);
+  if (!keys || new Set(keys).size !== keys.length) throw new Error('invalid or duplicate scope');
+  return scope.map(canonicalScopeEntry);
+}
+
+function createTask(board, taskId, agentId, now, { title, scope }) {
+  if (requireAgent(board, agentId).role !== 'team_lead') throw new Error('team_lead required');
+  if (requiredText(taskId, 'taskId') !== taskId || board.tasks.some(t => t.id === taskId)) {
+    throw new Error('invalid or duplicate taskId');
+  }
+  const task = {
+    id: taskId, title: requiredText(title, 'title'), scope: taskScope(scope),
+    status: 'ready', owner: null, leaseUntil: null,
+    history: [{ event: 'create', by: agentId, at: new Date(now).toISOString() }],
+  };
+  board.tasks.push(task);
+  return task;
+}
+
+function setScope(board, taskId, agentId, now, scope) {
+  if (requireAgent(board, agentId).role !== 'team_lead') throw new Error('team_lead required');
+  const task = board.tasks.find(t => t.id === taskId);
+  if (!task || !['ready', 'backlog'].includes(task.status)) throw new Error('scope locked after claim');
+  const next = taskScope(scope);
+  const clash = board.tasks.find(t => ACTIVE.has(t.status) && !leaseExpired(t, now) && scopeOverlap(t.scope, next));
+  if (clash) throw new Error('scope overlaps active task ' + clash.id);
+  task.scope = next;
+  task.history = [...(task.history || []), { by: agentId, at: new Date(now).toISOString(), event: 'scope', scope: next }];
+  return task;
+}
+
+function currentVerdicts(history = []) {
+  const start = history.findLastIndex(e => e.event === 'review') + 1;
+  return history.slice(start).filter(e => e.event === 'verdict');
+}
+
+function recordEntry(board, taskId, agentId, now, kind, fields) {
+  const task = board.tasks.find(t => t.id === taskId);
+  const history = task.history || [];
+  const entry = { event: kind, by: agentId, at: new Date(now).toISOString() };
+  const text = key => requiredText(fields[key], key);
+  if (kind === 'brief') {
+    if (requireAgent(board, agentId).role !== 'team_lead') throw new Error('team_lead required');
+    if (!['backlog', 'ready'].includes(task.status)) throw new Error('brief locked after claim');
+    entry.scope = [...task.scope];
+    for (const key of ['goal', 'outOfScope', 'acceptance', 'evidence', 'blockerRoute', 'stoppingRule']) {
+      entry[key] = text(key);
+    }
+  } else {
+    if (task.status !== 'review') throw new Error('task must be in review');
+    requireIndependent(task, agentId);
+    if (kind === 'verdict') {
+      entry.part = text('part');
+      entry.verdict = text('verdict');
+      entry.evidence = text('evidence');
+      if (!['MERGE', 'BLOCK', 'FOLLOW-UP'].includes(entry.verdict)) throw new Error('invalid verdict');
+      if (currentVerdicts(history).some(e => e.part === entry.part)) throw new Error('duplicate verdict');
+    } else if (kind === 'issue') {
+      entry.issueId = text('issueId');
+      entry.severity = text('severity');
+      entry.evidence = text('evidence');
+      entry.status = text('status');
+      entry.owner = canonicalId(text('owner'));
+      if (!entry.owner || !['P0', 'P1', 'P2', 'P3'].includes(entry.severity) ||
+          !['open', 'fixed', 'accepted', 'follow-up'].includes(entry.status)) throw new Error('invalid issue');
+    } else if (kind === 'decision') {
+      entry.decision = text('decision');
+      entry.source = text('source');
+      entry.impact = text('impact');
+    } else {
+      throw new Error('unknown entry');
+    }
+  }
+  task.history = [...history, entry];
+  return entry;
+}
+
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   // A pre-existing scope conflict between two other tasks must not deadlock
@@ -356,6 +439,11 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (!(TRANSITIONS[task.status] || []).includes(status)) {
     throw new Error(`task ${taskId}: transition ${task.status} -> ${status} not allowed`);
   }
+  const unblock = task.status === 'blocked' && status === 'ready';
+  const release = unblock ? {
+    event: 'unblock', taskId, from: 'blocked', to: 'ready',
+    previousOwner: canonicalId(task.owner), reason: requiredText(handoff?.reason, 'unblock reason'),
+  } : {};
   if (status === 'review') {
     for (const field of ['summary', 'evidence', 'nextStep']) {
       if (!handoff || !String(handoff[field] || '').trim()) {
@@ -383,13 +471,14 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   }
   task.history = [...(Array.isArray(task.history) ? task.history : []), {
     at: new Date(now).toISOString(), by: agentId, event: status,
+    ...release,
     ...(fromReview && status === 'in_progress' ? { implementer: task.owner } : {}),
   }];
   return task;
 }
 
 /** Lead-only gate: review -> done. Idempotent for the same lead. */
-function confirmDone(board, taskId, leadId, now) {
+function confirmDone(board, taskId, leadId, now, requireApproval) {
   requireWritableBoard(board, now);
   const agent = requireAgent(board, leadId);
   leadId = canonicalId(agent.id);
@@ -405,6 +494,13 @@ function confirmDone(board, taskId, leadId, now) {
       throw new Error(`handoff.${field} required before done`);
     }
   }
+  if (requireApproval) {
+    const verdicts = currentVerdicts(task.history);
+    if (verdicts.some(e => e.verdict === 'BLOCK')) throw new Error('blocked by review');
+    const approval = verdicts.find(e => e.verdict === 'MERGE' && typeof e.evidence === 'string' && e.evidence.trim());
+    if (!approval) throw new Error('independent approval with evidence required');
+    requireIndependent(task, canonicalId(approval.by));
+  }
   task.status = 'done';
   task.confirmedBy = leadId;
   task.confirmedAt = new Date(now).toISOString();
@@ -416,7 +512,7 @@ function confirmDone(board, taskId, leadId, now) {
 
 // Trusted, synchronous host bindings. Keep the publisher's record, clock,
 // session resolver and audit log private. Callers get only the frozen API.
-function createBoardControl({ authority, authenticate, audit, clock = Date.now, allowLegacyLead = false }) {
+function createBoardControl({ authority, authenticate, audit, clock = Date.now, allowLegacyLead = false, requireApproval = false }) {
   if (!authority || bound.has(authority) || !Array.isArray(audit) ||
       typeof authenticate !== 'function' || typeof clock !== 'function') {
     throw new Error('missing or duplicate board binding');
@@ -475,13 +571,20 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
         sessions.set(id, { handle, view, expires: authority.freshUntil });
         const board = structuredClone(authority);
         for (const a of board.agents) delete a.boardAck; // persisted ACKs cannot prove this session
-        return { view: { ...view }, board };
+        const acks = {};
+        for (const [agentId, peer] of sessions) {
+          if (peer.ack && matches(peer, principal(peer.handle), version)) {
+            acks[agentId] = { acked: true, version, taskIds: [...peer.ack] };
+          }
+        }
+        return { view: { ...view }, board, acks };
       }
       const s = sessions.get(id);
       const valid = matches(s, auth, version);
-      if (action === 'heartbeat') return { alive: true, visible: !!(valid && s.ack?.includes(taskId)) };
+      if (action === 'heartbeat' && !proof) return { alive: true, visible: !!(valid && s.ack?.includes(taskId)) };
       if (action === 'ackBoard' && valid) s.ack = null;
       if (!valid || !isDeepStrictEqual(proof, s.view)) throw new Error('invalid or stale board view');
+      if (action === 'heartbeat') return { alive: true, lastAt: new Date(event.at).toISOString() };
       if (action === 'ackBoard') {
         const ack = structuredClone(args);
         requireBoardAck(authority, id, ack);
@@ -490,12 +593,28 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
         return true;
       }
       if (!s.ack) throw new Error(id + ': board ACK required');
-      if (action !== 'renewLeases' && !s.ack.includes(taskId)) throw new Error('board ACK missing task ' + taskId);
+      if (action !== 'renewLeases' && action !== 'createTask' && !s.ack.includes(taskId)) {
+        throw new Error('board ACK missing task ' + taskId);
+      }
 
       const draft = structuredClone(authority);
       const now = clock();
       let result;
       switch (action) {
+        case 'entry':
+          result = recordEntry(draft, taskId, id, now, args.kind, structuredClone(args.fields));
+          break;
+        case 'unblock':
+          if (draft.tasks.find(t => t.id === taskId)?.status !== 'blocked') throw new Error('task is not blocked');
+          result = transition(draft, taskId, id, 'ready', { reason: args }, now);
+          event.reason = result.history.at(-1).reason;
+          break;
+        case 'setScope':
+          result = setScope(draft, taskId, id, now, structuredClone(args));
+          break;
+        case 'createTask':
+          result = createTask(draft, taskId, id, now, structuredClone(args));
+          break;
         case 'claimTask':
           for (const member of TEAM) {
             const peer = sessions.get(member);
@@ -512,7 +631,7 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
           result = transition(draft, taskId, id, args.status, structuredClone(args.handoff), now, args.minutes);
           break;
         case 'confirmDone':
-          result = confirmDone(draft, taskId, id, now);
+          result = confirmDone(draft, taskId, id, now, requireApproval);
           break;
         default: throw new Error('unknown action');
       }
@@ -532,18 +651,22 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       return output;
     } catch (error) {
       audit.push({ ...event, result: 'denied', reason: error.message });
-      if (action === 'heartbeat' && event.agentId) return { alive: true, visible: false };
+      if (action === 'heartbeat' && !proof && event.agentId) return { alive: true, visible: false };
       throw error;
     }
   }
 
   return Object.freeze({
     read: h => execute('read', h),
-    heartbeat: (h, task) => execute('heartbeat', h, null, task),
+    heartbeat: (h, task, view) => execute('heartbeat', h, view, task),
     ackBoard(h, ack, task) {
       const { event, taskIds, ...view } = ack ?? {};
       return execute('ackBoard', h, view, task, { event, taskIds, version: view.version });
     },
+    createTask: (h, view, task, data) => execute('createTask', h, view, task, data),
+    setScope: (h, view, task, scope) => execute('setScope', h, view, task, scope),
+    unblock: (h, view, task, reason) => execute('unblock', h, view, task, reason),
+    entry: (h, view, task, kind, fields) => execute('entry', h, view, task, { kind, fields }),
     claimTask: (h, view, task, minutes) => execute('claimTask', h, view, task, minutes),
     renewLeases: (h, view, minutes) => execute('renewLeases', h, view, null, minutes),
     transition: (h, view, task, status, handoff, minutes) =>

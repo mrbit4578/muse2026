@@ -164,22 +164,106 @@ function switchTab(tabId) {
   }
 }
 
-// 2. Auth Mode Toggles
-async function loadTeamBoard() {
+let teamToken = '';
+let teamState;
+let teamBusy = false;
+
+async function loadTeamBoard(action, fields = {}) {
   const container = document.getElementById('teamBoardContainer');
-  if (!container) return;
+  if (!container || teamBusy) return;
+  const actions = document.getElementById('teamActions');
+  const identity = document.getElementById('teamIdentity');
+  const feedback = document.getElementById('teamFeedback');
+  const headers = teamToken ? { Authorization: 'Bearer ' + teamToken } : {};
+  teamBusy = true;
+  actions.disabled = true;
+  feedback.textContent = '';
+  feedback.dataset.error = 'false';
   try {
-    const res = await fetch('/api/team/board');
-    const data = await res.json();
-    container.innerHTML = renderTeamBoardHtml(data);
+    if (action) {
+      const { agentId, readId, version } = teamState;
+      const tasks = Object.values(teamState.tasksByStatus).flat();
+      if (action === 'ack') {
+        fields.event = 'board_ack';
+        fields.taskIds = tasks.map(task => task.id);
+      }
+      const res = await fetch('/api/team/board', {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fields, action, agentId, readId, expectedRevision: version }),
+      });
+      const data = await res.json();
+      if (res.status === 409) throw new Error('Xung đột phiên bản hoặc phiên đọc. Làm mới bảng và kiểm tra lại trước khi gửi.');
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 403) {
+          feedback.dataset.error = 'true';
+          feedback.textContent = data.error;
+          return;
+        }
+        throw new Error(data.error);
+      }
+      feedback.textContent = 'Đã ghi nhận ' + action + ' · v' + data.version;
+      if (action === 'heartbeat') {
+        teamState.agents.find(agent => agent.id === agentId).heartbeat = data.result;
+        container.innerHTML = renderTeamBoardHtml(teamState);
+      }
+      if (action === 'ack') {
+        const member = teamState.agents.find(agent => agent.id === agentId);
+        member.ack = { acked: true, version, taskIds: fields.taskIds };
+        for (const task of tasks) {
+          if (!task.ackCoverage.includes(agentId)) task.ackCoverage.push(agentId);
+        }
+        container.innerHTML = renderTeamBoardHtml(teamState);
+      }
+      if (data.version === version) return;
+    }
+    const res = await fetch('/api/team/board', { headers, cache: 'no-store' });
+    teamState = await res.json();
+    container.innerHTML = renderTeamBoardHtml(teamState);
+    const selector = document.getElementById('teamTask');
+    const selected = selector.value;
+    const tasks = Object.values(teamState.tasksByStatus || {}).flat();
+    selector.replaceChildren(...tasks.map(task => new Option(task.id + ' · ' + task.title, task.id)));
+    if (tasks.some(task => task.id === selected)) selector.value = selected;
+    identity.textContent = teamState.agentId ? teamState.agentId + ' · v' + teamState.version : 'Chưa xác thực';
   } catch (err) {
-    container.innerHTML = renderTeamBoardHtml({ ok: false, error: err.message });
+    teamState = null;
+    identity.textContent = 'Cần làm mới bảng';
+    feedback.dataset.error = 'true';
+    feedback.textContent = err.message;
+    container.innerHTML = '';
+  } finally {
+    actions.disabled = !teamState?.readId || teamState.blocked;
+    teamBusy = false;
   }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   const btn = document.getElementById('btnRefreshTeamBoard');
-  if (btn) btn.addEventListener('click', loadTeamBoard);
+  if (!btn) return;
+  btn.addEventListener('click', () => loadTeamBoard());
+  document.getElementById('teamLogin').addEventListener('submit', event => {
+    event.preventDefault();
+    if (teamBusy) return;
+    const input = document.getElementById('teamToken');
+    teamToken = input.value.trim();
+    input.value = '';
+    loadTeamBoard();
+  });
+  document.getElementById('teamLogout').addEventListener('click', () => {
+    if (teamBusy) return;
+    teamToken = '';
+    loadTeamBoard();
+  });
+  document.getElementById('teamActions').addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.target;
+    const fields = Object.fromEntries(new FormData(form));
+    if (!['ack', 'heartbeat', 'createTask', 'renewLeases'].includes(form.dataset.action)) {
+      fields.taskId = document.getElementById('teamTask').value;
+    }
+    if (fields.scope) fields.scope = fields.scope.trim().split(/\r?\n/);
+    loadTeamBoard(form.dataset.action, fields);
+  });
 });
 
 function initAuthModeToggles() {

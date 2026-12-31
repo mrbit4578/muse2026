@@ -821,10 +821,98 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
             <div>
               <h2>🧭 Điều phối đội Muse</h2>
-              <p class="subtitle">Theo dõi trạng thái bảng điều phối từ nguồn duy nhất (chế độ chỉ đọc an toàn).</p>
+              <p class="subtitle">Nhập khóa cá nhân để nhận diện thành viên và thao tác trên bảng.</p>
             </div>
             <button type="button" id="btnRefreshTeamBoard" class="btn-secondary">🔄 Làm mới bảng</button>
           </div>
+          <form id="teamLogin" class="team-row">
+            <label>Khóa thành viên<input type="password" id="teamToken" autocomplete="off" required></label>
+            <button class="btn-secondary">Kết nối</button>
+            <button type="button" id="teamLogout" class="btn-secondary">Ngắt kết nối</button>
+          </form>
+          <p id="teamFeedback" role="status"></p>
+          <fieldset id="teamActions" disabled>
+            <legend id="teamIdentity">Chưa xác thực</legend>
+            <div class="team-row">
+              <form data-action="ack"><button class="btn-secondary">ACK các việc trên bảng</button></form>
+              <form data-action="heartbeat"><button class="btn-secondary">Gửi heartbeat</button></form>
+              <form data-action="renewLeases"><button class="btn-secondary">Gia hạn lease của tôi</button></form>
+            </div>
+            <p class="field-hint">ACK sau mỗi lần đọc bảng. Cần ACK của cả ba thành viên cùng phiên bản để nhận việc.</p>
+            <div class="team-row">
+              <label>Công việc<select id="teamTask"></select></label>
+              <form data-action="claim"><button class="btn-secondary">Nhận việc</button></form>
+              <form data-action="start"><button class="btn-secondary">Bắt đầu / làm lại</button></form>
+              <form data-action="block"><button class="btn-secondary">Đánh dấu bị chặn</button></form>
+            </div>
+            <form data-action="unblock" class="team-row">
+              <label>Lý do gỡ chặn<input type="text" name="reason" required></label>
+              <button class="btn-secondary">Gỡ chặn và trả về Ready</button>
+            </form>
+            <details>
+              <summary>Đổi scope trước khi nhận việc (trưởng nhóm)</summary>
+              <form data-action="setScope" class="team-row">
+                <label>Scope mới, mỗi dòng một đường dẫn<textarea name="scope" required></textarea></label>
+                <button class="btn-secondary">Lưu scope</button>
+              </form>
+            </details>
+            <details>
+              <summary>Thêm công việc (trưởng nhóm)</summary>
+              <form data-action="createTask" class="team-row">
+                <label>Mã mới<input type="text" name="taskId" required></label>
+                <label>Tiêu đề<input type="text" name="title" required></label>
+                <label>Scope, mỗi dòng một đường dẫn<textarea name="scope" required></textarea></label>
+                <button class="btn-secondary">Thêm vào bảng</button>
+              </form>
+            </details>
+            <details>
+              <summary>Brief trước khi nhận việc (trưởng nhóm)</summary>
+              <form data-action="brief" class="team-row">
+                <label>Mục tiêu<textarea name="goal" required></textarea></label>
+                <label>Ngoài scope<textarea name="outOfScope" required></textarea></label>
+                <label>Tiêu chí nghiệm thu<textarea name="acceptance" required></textarea></label>
+                <label>Bằng chứng cần có<textarea name="evidence" required></textarea></label>
+                <label>Khi bị chặn, báo ai<textarea name="blockerRoute" required></textarea></label>
+                <label>Điều kiện dừng<textarea name="stoppingRule" required></textarea></label>
+                <button class="btn-secondary">Lưu brief</button>
+              </form>
+            </details>
+            <details>
+              <summary>Bàn giao để đánh giá</summary>
+              <form data-action="handoff" class="team-row">
+                <label>Tóm tắt<textarea name="summary" required></textarea></label>
+                <label>Bằng chứng<textarea name="evidence" required></textarea></label>
+                <label>Bước tiếp theo<textarea name="nextStep" required></textarea></label>
+                <button class="btn-secondary">Gửi review</button>
+              </form>
+            </details>
+            <details>
+              <summary>Đánh giá độc lập · Verdict và ledger</summary>
+              <form data-action="issue" class="team-row">
+                <label>Mã vấn đề<input type="text" name="issueId" required></label>
+                <label>Mức độ<select name="severity"><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+                <label>Trạng thái<select name="status"><option>open</option><option>fixed</option><option>accepted</option><option>follow-up</option></select></label>
+                <label>Phụ trách<input type="text" name="owner" required></label>
+                <label>Bằng chứng<textarea name="evidence" required></textarea></label>
+                <button class="btn-secondary">Ghi issue ledger</button>
+              </form>
+              <form data-action="decision" class="team-row">
+                <label>Quyết định<textarea name="decision" required></textarea></label>
+                <label>Căn cứ<textarea name="source" required></textarea></label>
+                <label>Đầu vào có thể bị chặn<textarea name="impact" required></textarea></label>
+                <button class="btn-secondary">Ghi decision ledger</button>
+              </form>
+              <form data-action="verdict" class="team-row">
+                <label>Phần đánh giá<input type="text" name="part" required></label>
+                <label>Kết luận<select name="verdict"><option>BLOCK</option><option>FOLLOW-UP</option><option value="MERGE">MERGE · Đồng ý</option></select></label>
+                <label>Bằng chứng<textarea name="evidence" required></textarea></label>
+                <button class="btn-secondary">Ghi verdict</button>
+              </form>
+              <form data-action="confirmDone" class="team-row">
+                <button class="btn-secondary">Xác nhận hoàn tất sau phê duyệt (trưởng nhóm)</button>
+              </form>
+            </details>
+          </fieldset>
           <div id="teamBoardContainer" style="margin-top:16px;">
             <p>Đang tải dữ liệu bảng điều phối...</p>
           </div>
