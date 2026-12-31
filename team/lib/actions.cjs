@@ -25,7 +25,7 @@ function credentials(extraHashes = {}) {
 }
 
 function identify(req, keys) {
-  const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || '')?.[1];
+  const token = /^Bearer\s+(\S+)\s*$/i.exec(String(req.headers.authorization || '').trim())?.[1];
   if (!token) reject(401, 'Team bearer token required');
   const tokenHash = createHash('sha256').update(token).digest('hex');
   const matches = [...keys].filter(([, value]) => {
