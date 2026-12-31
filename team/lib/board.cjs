@@ -15,7 +15,15 @@
 const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
 const ACTIVE = new Set(['claimed', 'in_progress', 'review']);
 const CLAIMABLE = new Set(['ready']); // + expired claimed/in_progress (reclaim)
-const AGENT_ID = /^[a-z0-9._-]+$/;
+const TEAM = ['muse.mrbit', 'muse.h', 'muse.sro'];
+const BOARD_SOURCE = 'team/board.json';
+
+function canonicalId(value) {
+  if (typeof value !== 'string') return null;
+  const id = value.trim().toLowerCase();
+  if (id === 'mese.mrbit') return 'muse.mrbit'; // legacy registry spelling
+  return TEAM.includes(id) ? id : null;
+}
 
 /**
  * Canonical form of one scope entry, preserving case for display.
@@ -86,25 +94,52 @@ function validNow(now) {
   return Number.isFinite(now);
 }
 
-function validateBoard(board, now = Date.now()) {
+// The publisher supplies the board version and its freshness deadline (epoch ms).
+// Lease renewal must never extend the lifetime of the board snapshot.
+function controlErrors(board, now) {
   const errors = [];
   if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
     return ['board must have agents[] and tasks[]'];
   }
+  if (!validNow(now)) errors.push('now must be a valid timestamp');
+  if (!Array.isArray(board.sources) || board.sources.length !== 1
+    || board.sources[0] !== BOARD_SOURCE || Object.hasOwn(board, 'source')) {
+    errors.push(`exactly one board source required: ${BOARD_SOURCE}`);
+  }
+  if (!Number.isSafeInteger(board.version) || board.version < 1) errors.push('invalid board version');
+  if (!Number.isFinite(board.freshUntil) || board.freshUntil <= now
+    || board.stale || board.sample || board.connected === false) {
+    errors.push('stale or unavailable board: writes locked');
+  }
   const agentIds = new Set();
   let leads = 0;
   for (const a of board.agents) {
-    if (!a || typeof a.id !== 'string' || !AGENT_ID.test(a.id)) {
-      errors.push(`agent bad id: ${a && a.id}`);
+    const id = canonicalId(a?.id);
+    if (!id) {
+      errors.push(`unknown agent: ${a?.id}`);
       continue;
     }
-    if (agentIds.has(a.id)) errors.push(`duplicate agent: ${a.id}`);
-    agentIds.add(a.id);
-    if (!['team_lead', 'member'].includes(a.role)) errors.push(`agent ${a.id}: bad role ${a.role}`);
+    if (agentIds.has(id)) errors.push(`duplicate agent: ${id}`);
+    agentIds.add(id);
+    const role = id === 'muse.mrbit' ? 'team_lead' : 'member';
+    if (a.role !== role) errors.push(`agent ${id}: bad role ${a.role}`);
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
-  const leadId = (board.agents.find((a) => a && a.role === 'team_lead') || {}).id;
+  for (const t of board.tasks) {
+    if (t?.owner == null) continue;
+    if (typeof t.owner !== 'string' || !t.owner.trim()) {
+      errors.push(`task ${t.id}: owner must be an agent id or null`);
+    } else if (!agentIds.has(canonicalId(t.owner))) {
+      errors.push(`task ${t.id}: unknown owner ${t.owner}`);
+    }
+  }
+  return errors;
+}
+
+function validateBoard(board, now = Date.now()) {
+  const errors = controlErrors(board, now);
+  if (errors.length) return errors;
 
   const taskIds = new Set();
   for (const t of board.tasks) {
@@ -112,14 +147,6 @@ function validateBoard(board, now = Date.now()) {
     if (taskIds.has(t.id)) errors.push(`duplicate task: ${t.id}`);
     taskIds.add(t.id);
     if (!STATUSES.includes(t.status)) errors.push(`task ${t.id}: bad status ${t.status}`);
-    // owner: null is the only "no owner" value; active tasks must have one.
-    if (t.owner !== null && t.owner !== undefined) {
-      if (typeof t.owner !== 'string' || !t.owner.trim()) {
-        errors.push(`task ${t.id}: owner must be an agent id or null`);
-      } else if (!agentIds.has(t.owner)) {
-        errors.push(`task ${t.id}: unknown owner ${t.owner}`);
-      }
-    }
     if (ACTIVE.has(t.status) && !t.owner) errors.push(`task ${t.id}: active without owner (owner is null)`);
     if (t.status === 'blocked' && !t.owner) errors.push(`task ${t.id}: blocked without owner (owner is null)`);
     if ((t.status === 'backlog' || t.status === 'ready') && t.owner != null) {
@@ -154,8 +181,8 @@ function validateBoard(board, now = Date.now()) {
         }
       }
     }
-    if (t.status === 'done' && t.confirmedBy !== leadId) {
-      errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be ${leadId})`);
+    if (t.status === 'done' && canonicalId(t.confirmedBy) !== 'muse.mrbit') {
+      errors.push(`task ${t.id}: done without lead confirmation (confirmedBy must be muse.mrbit)`);
     }
   }
   // Scope conflicts count only between live (unexpired) active tasks of
@@ -163,7 +190,7 @@ function validateBoard(board, now = Date.now()) {
   const active = board.tasks.filter((t) => t && ACTIVE.has(t.status) && t.owner && !leaseExpired(t, now));
   for (let i = 0; i < active.length; i += 1) {
     for (let j = i + 1; j < active.length; j += 1) {
-      if (active[i].owner !== active[j].owner && scopeOverlap(active[i].scope, active[j].scope)) {
+      if (canonicalId(active[i].owner) !== canonicalId(active[j].owner) && scopeOverlap(active[i].scope, active[j].scope)) {
         errors.push(`scope conflict: ${active[i].id} vs ${active[j].id}`);
       }
     }
@@ -171,21 +198,41 @@ function validateBoard(board, now = Date.now()) {
   return errors;
 }
 
-function requireBoard(board) {
-  if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
-    throw new Error('board must have agents[] and tasks[]');
-  }
+function requireWritableBoard(board, now) {
+  const errors = controlErrors(board, now);
+  if (errors.length) throw new Error(errors.join('; '));
 }
 
 function requireAgent(board, agentId) {
-  const agent = board.agents.find((a) => a && a.id === agentId);
+  const id = canonicalId(agentId);
+  const agent = id && board.agents.find((a) => canonicalId(a.id) === id);
   if (!agent) throw new Error(`unknown agent: ${agentId}`);
   return agent;
 }
 
+function requireBoardAck(board, id, ack) {
+  if (ack?.event !== 'board_ack' || ack.version !== board.version) {
+    throw new Error(`${id}: board ACK required for version ${board.version}`);
+  }
+  const ids = ack.taskIds;
+  const tasks = new Set(board.tasks.map((t) => t?.id));
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length
+    || ids.some((taskId) => typeof taskId !== 'string' || !tasks.has(taskId))) {
+    throw new Error(`${id}: invalid board ACK task IDs`);
+  }
+  if (id === 'muse.sro' && (!ids.includes('T-003') || !ids.includes('T-005'))) {
+    throw new Error('muse.sro: board ACK must include T-003 and T-005');
+  }
+}
+
+function ackBoard(board, agentId, ack, now = Date.now()) {
+  requireWritableBoard(board, now);
+  const agent = requireAgent(board, agentId);
+  requireBoardAck(board, canonicalId(agent.id), ack);
+  agent.boardAck = { event: 'board_ack', version: board.version, taskIds: [...ack.taskIds] };
+}
+
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
-  requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   // A pre-existing scope conflict between two other tasks must not deadlock
   // claiming an unrelated ready task; the clash check below still guards
@@ -195,9 +242,16 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
     return !m || m[1] === taskId || m[2] === taskId;
   });
   if (errors.length) throw new Error(errors.join('; '));
-  requireAgent(board, agentId);
+  agentId = canonicalId(requireAgent(board, agentId).id);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
+  for (const id of TEAM) {
+    const ack = requireAgent(board, id).boardAck;
+    requireBoardAck(board, id, ack);
+    if (id === agentId && !ack.taskIds.includes(taskId)) {
+      throw new Error(`${id}: board ACK missing task ${taskId}`);
+    }
+  }
 
   const expired = leaseExpired(task, now);
   // Only claimed/in_progress can be reclaimed. Review (awaiting lead) and
@@ -215,15 +269,15 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   }
   // Idempotent re-claim: same owner, lease still live -> no mutation at all
   // (status, lease and history stay exactly as they were).
-  if (ACTIVE.has(task.status) && task.owner === agentId && !expired) return task;
-  if (ACTIVE.has(task.status) && task.owner !== agentId && !expired) {
+  if (ACTIVE.has(task.status) && !expired) {
+    if (canonicalId(task.owner) === agentId) return task;
     throw new Error(`task ${taskId} already owned by ${task.owner}`);
   }
   const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
-    && t.owner && t.owner !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+    && t.owner && canonicalId(t.owner) !== agentId && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
   if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}`);
 
-  const previousOwner = reclaim ? task.owner : null;
+  const previousOwner = reclaim ? canonicalId(task.owner) : null;
   task.scope = task.scope.map(canonicalScopeEntry);
   task.owner = agentId;
   task.status = 'claimed';
@@ -235,10 +289,9 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
 }
 
 function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
-  requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  requireWritableBoard(board, now);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
-  requireAgent(board, agentId);
+  agentId = canonicalId(requireAgent(board, agentId).id);
   let renewed = 0;
   for (const t of board.tasks) {
     if (!t) continue;
@@ -246,7 +299,7 @@ function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
     // instead); `review` waits on the lead, so it is not heartbeated.
     // `blocked` does heartbeat: its owner is alive, just waiting.
     if ((t.status === 'claimed' || t.status === 'in_progress' || t.status === 'blocked')
-      && t.owner === agentId && !leaseExpired(t, now)) {
+      && canonicalId(t.owner) === agentId && !leaseExpired(t, now)) {
       t.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
       renewed += 1;
     }
@@ -265,14 +318,14 @@ const TRANSITIONS = {
 };
 
 function transition(board, taskId, agentId, status, handoff, now = Date.now(), leaseMinutes = 120) {
-  requireBoard(board);
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
-  requireAgent(board, agentId);
+  requireWritableBoard(board, now);
+  const agent = requireAgent(board, agentId);
+  agentId = canonicalId(agent.id);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
   if (!STATUSES.includes(status)) throw new Error(`bad status: ${status}`);
   if (status === 'done') throw new Error('done requires lead confirmation via confirmDone() from review');
-  const isLead = board.agents.some((a) => a && a.id === agentId && a.role === 'team_lead');
+  const isLead = agent.role === 'team_lead';
   if (task.status === 'backlog' && status === 'ready') { // lead publishes work
     if (!isLead) throw new Error(`only the team_lead can move backlog -> ready, ${agentId} is not lead`);
   } else if (!task.owner) {
@@ -281,7 +334,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
     if (!(isLead && task.status === 'blocked' && status === 'ready')) {
       throw new Error(`task ${taskId} has no owner (owner is null); claim it first`);
     }
-  } else if (task.owner !== agentId
+  } else if (canonicalId(task.owner) !== agentId
     && !(isLead && (task.status === 'review'
       // Lead rescue release: blocked or expired-lease work back to ready.
       || (status === 'ready' && (task.status === 'blocked' || leaseExpired(task, now)))))) {
@@ -309,7 +362,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
     // Rework re-enters active work: it must not collide with a scope that
     // was claimed meanwhile (fail-closed overlap included).
     const clash = board.tasks.find((t) => t && t.id !== taskId && ACTIVE.has(t.status)
-      && t.owner && t.owner !== task.owner && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
+      && t.owner && canonicalId(t.owner) !== canonicalId(task.owner) && !leaseExpired(t, now) && scopeOverlap(t.scope, task.scope));
     if (clash) throw new Error(`scope overlaps active task ${clash.id} owned by ${clash.owner}; resolve before rework`);
   }
   if (fromReview && status === 'in_progress' && !validLeaseMinutes(leaseMinutes)) {
@@ -326,19 +379,19 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
 
 /** Lead-only gate: review -> done. Idempotent for the same lead. */
 function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
-  requireBoard(board);
   let taskId = taskIdOrOpts;
   if (taskIdOrOpts && typeof taskIdOrOpts === 'object') {
     taskId = taskIdOrOpts.taskId;
     leadId = taskIdOrOpts.by;
     now = taskIdOrOpts.now !== undefined ? taskIdOrOpts.now : Date.now();
   }
-  if (!validNow(now)) throw new Error(`now must be a valid timestamp, got ${now}`);
+  requireWritableBoard(board, now);
   const agent = requireAgent(board, leadId);
+  leadId = canonicalId(agent.id);
   if (agent.role !== 'team_lead') throw new Error(`only the team_lead can confirm done, ${leadId} is ${agent.role}`);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
-  if (task.status === 'done' && task.confirmedBy === leadId) return task; // idempotent
+  if (task.status === 'done' && canonicalId(task.confirmedBy) === leadId) return task; // idempotent
   if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to confirm done, got ${task.status}`);
   if (!task.owner) throw new Error(`task ${taskId} has no owner (owner is null); cannot confirm done`);
   for (const field of ['summary', 'evidence', 'nextStep']) {
@@ -349,7 +402,7 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
   task.status = 'done';
   task.confirmedBy = leadId;
   task.confirmedAt = new Date(now).toISOString();
-  task.selfConfirmed = task.owner === leadId; // transparent when lead did the work
+  task.selfConfirmed = canonicalId(task.owner) === leadId; // transparent when lead did the work
   task.leaseUntil = null;
   task.history = [...(Array.isArray(task.history) ? task.history : []), { at: task.confirmedAt, by: leadId, event: 'done' }];
   return task;
@@ -357,5 +410,5 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
 
 module.exports = {
   STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired,
-  validateBoard, claimTask, heartbeat, transition, confirmDone,
+  validateBoard, ackBoard, claimTask, heartbeat, transition, confirmDone,
 };

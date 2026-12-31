@@ -9,15 +9,23 @@ const {
 const NOW = Date.parse('2026-12-28T00:00:00Z');
 const HANDOFF = { summary: 'x', evidence: 'test pass', nextStep: 'lead review' };
 const board = () => ({
+  sources: ['team/board.json'],
+  version: 1,
+  freshUntil: NOW + 2 * 86400000,
   agents: [
     { id: 'mese.mrbit', role: 'team_lead' },
     { id: 'muse.h', role: 'member' },
     { id: 'muse.sro', role: 'member' },
-  ],
+  ].map((agent) => ({
+    ...agent,
+    boardAck: { event: 'board_ack', version: 1, taskIds: ['T1', 'T2', 'T3', 'T-003', 'T-005'] },
+  })),
   tasks: [
     { id: 'T1', title: 'A', status: 'ready', scope: ['team/'], owner: null },
     { id: 'T2', title: 'B', status: 'ready', scope: ['team/lib'], owner: null },
     { id: 'T3', title: 'C', status: 'ready', scope: ['docs/'], owner: null },
+    { id: 'T-003', title: 'D', status: 'backlog', scope: ['d'], owner: null },
+    { id: 'T-005', title: 'E', status: 'backlog', scope: ['e'], owner: null },
   ],
 });
 
@@ -130,7 +138,7 @@ test('blocker: done requires review + lead confirmation', () => {
   assert.throws(() => confirmDone(b, 'T1', 'muse.h', NOW), /only the team_lead/);
   confirmDone(b, 'T1', 'mese.mrbit', NOW);
   assert.equal(b.tasks[0].status, 'done');
-  assert.equal(b.tasks[0].confirmedBy, 'mese.mrbit');
+  assert.equal(b.tasks[0].confirmedBy, 'muse.mrbit');
   assert.equal(b.tasks[0].selfConfirmed, false);
   const snapshot = JSON.stringify(b.tasks[0]);
   confirmDone(b, 'T1', 'mese.mrbit', NOW + 60000); // idempotent

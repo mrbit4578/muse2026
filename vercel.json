@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "api-muse-2026",
+  "git": { "deploymentEnabled": { "team/control-sprint0-1": false } },
   "builds": [
     {
       "src": "server.js",
