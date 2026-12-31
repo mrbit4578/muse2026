@@ -194,7 +194,7 @@ test('api/team-board.js handler: claim -> transition -> verdict -> confirm_done 
   await call('sro', { action: 'heartbeat', expectedRevision: 2 });
   assert.equal((await call('sro', { action: 'claim', expectedRevision: 3, taskId: 'T-005', scope: ['team/'] })).status, 200);
   assert.equal((await call('sro', { action: 'transition', expectedRevision: 4, taskId: 'T-005', status: 'in_progress' })).status, 200);
-  assert.equal((await call('sro', { action: 'transition', expectedRevision: 5, taskId: 'T-005', status: 'review', handoff: { summary: 'done', evidence: 'ok' } })).status, 200);
+  assert.equal((await call('sro', { action: 'transition', expectedRevision: 5, taskId: 'T-005', status: 'review', handoff: { summary: 'done', evidence: 'ok', nextStep: 'review' } })).status, 200);
   assert.equal((await call('sro', { action: 'verdict', expectedRevision: 6, taskId: 'T-005', verdict: 'approve', evidence: 'self' })).status, 422);
   assert.equal((await call('h', { action: 'verdict', expectedRevision: 6, taskId: 'T-005', verdict: 'approve', evidence: 'verified' })).status, 200);
   assert.equal((await call('mrbit', { action: 'confirm_done', expectedRevision: 7, taskId: 'T-005' })).status, 200);
