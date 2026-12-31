@@ -4,6 +4,7 @@ const path = require('node:path');
 const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
 const { createTeamGate, credentials, identify } = require('../team/lib/actions.cjs');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
+const { createBlobBoardStore } = require('../team/lib/blob-board-store.cjs');
 const gate = createTeamGate();
 
 const CANONICAL_SOURCE = 'team/board.json';
@@ -153,7 +154,10 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
     res.statusCode = 405;
     return res.end(JSON.stringify({ ok: false, error: 'GET or POST required' }));
   }
-  const store = options.githubStore || (process.env.TEAM_BOARD_GITHUB_TOKEN ? createGitHubBoardStore() : null);
+  const store = options.blobStore
+    || options.githubStore
+    || (process.env.BLOB_READ_WRITE_TOKEN ? createBlobBoardStore() : null)
+    || (process.env.TEAM_BOARD_GITHUB_TOKEN ? createGitHubBoardStore() : null);
   if (req.method === 'POST' && !store && !options.boardPath && !process.env.MUSE_TEAM_BOARD_PATH) {
     res.statusCode = 503;
     return res.end(JSON.stringify({ ok: false, code: 'DURABLE_STORAGE_NOT_CONFIGURED', error: 'TEAM_BOARD_GITHUB_TOKEN is not configured' }));
