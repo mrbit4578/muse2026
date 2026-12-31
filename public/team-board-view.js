@@ -123,7 +123,23 @@
         </ul>
       </div>`).join('');
 
-    return `${banner}${meta}
+    const dis = state.blocked ? 'disabled' : '';
+    const leadKeyForm = `<div class="team-section team-lead-key-panel" style="margin-top:12px;">
+      <h3>🔑 Tạo khóa thành viên (Lead only)</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <input id="newMemberId" placeholder="muse.<slug>" ${dis} />
+        <select id="newMemberRole" ${dis}><option value="member">member</option><option value="reviewer">reviewer</option></select>
+        <input id="newMemberDisplayName" placeholder="Tên hiển thị (tùy chọn)" ${dis} />
+        <button type="button" class="btn-secondary" onclick="createMemberKey()" ${dis}>Tạo khóa</button>
+      </div>
+      <div id="createdKeyBox" style="display:none;margin-top:8px;">
+        <input id="createdMemberToken" readonly style="width:320px;" />
+        <button type="button" class="btn-secondary" onclick="copyCreatedMemberToken()">Copy</button>
+        <span style="color:#b45309;">Chỉ hiển thị một lần — hãy sao chép ngay, không lưu vào trình duyệt.</span>
+      </div>
+    </div>`;
+
+    return `${banner}${meta}${leadKeyForm}
       <div class="team-section"><h3>Thành viên đội Muse</h3>${membersHtml}</div>
       <div class="team-section"><h3>Công việc theo trạng thái</h3>${groups || '<p class="team-empty">Chưa có công việc nào.</p>'}</div>`;
   }

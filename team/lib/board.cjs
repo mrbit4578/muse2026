@@ -25,7 +25,7 @@ function canonicalId(value) {
   if (typeof value !== 'string') return null;
   const id = value.trim().toLowerCase();
   if (id === 'mese.mrbit') return 'muse.mrbit'; // legacy registry spelling
-  return TEAM.includes(id) ? id : null;
+  return TEAM.includes(id) || /^muse\.[a-z0-9-]+$/.test(id) ? id : null;
 }
 
 /**
