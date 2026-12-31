@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
+const { validateBoard, leaseExpired, canonicalScopeEntry, scopeOverlap } = require('../team/lib/board.cjs');
 const { createTeamGate, credentials, identify } = require('../team/lib/actions.cjs');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
 const { createBlobBoardStore } = require('../team/lib/blob-board-store.cjs');
@@ -198,9 +198,75 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
       } else if (body.action === 'heartbeat') {
         if (!next.heartbeats || typeof next.heartbeats !== 'object') next.heartbeats = {};
         next.heartbeats[actor] = new Date(now).toISOString();
+      } else if (body.action === 'claim') {
+        const task = (next.tasks || []).find((t) => t && t.id === body.taskId);
+        if (!task) throw Object.assign(new Error(`unknown task: ${body.taskId}`), { status: 404 });
+        if (!agent.boardAck || agent.boardAck.event !== 'board_ack' || !Array.isArray(agent.boardAck.taskIds) || !agent.boardAck.taskIds.includes(task.id)) {
+          throw Object.assign(new Error(`${actor}: board ACK covering ${task.id} required`), { status: 422 });
+        }
+        if (!next.heartbeats || !next.heartbeats[actor]) {
+          throw Object.assign(new Error(`${actor}: live heartbeat required before claim`), { status: 422 });
+        }
+        if (task.status !== 'ready' && !(leaseExpired(task, now) && ['claimed', 'in_progress'].includes(task.status))) {
+          throw Object.assign(new Error(`task ${task.id} in status ${task.status} cannot be claimed`), { status: 422 });
+        }
+        const scope = Array.isArray(body.scope) && body.scope.length ? body.scope : task.scope;
+        if (!Array.isArray(scope) || !scope.length || scope.some((s) => !canonicalScopeEntry(s))) {
+          throw Object.assign(new Error('claim requires valid non-empty scope'), { status: 422 });
+        }
+        const clash = (next.tasks || []).find((t) => t && t.id !== task.id && ['claimed', 'in_progress', 'review'].includes(t.status)
+          && t.owner && normalizeIdentity(t.owner) !== actor && !leaseExpired(t, now) && scopeOverlap(t.scope, scope));
+        if (clash) throw Object.assign(new Error(`scope overlaps active task ${clash.id}`), { status: 422 });
+        const mins = Number.isFinite(body.leaseMinutes) && body.leaseMinutes > 0 ? body.leaseMinutes : 120;
+        task.owner = actor;
+        task.status = 'claimed';
+        task.scope = scope.map(canonicalScopeEntry);
+        task.leaseUntil = new Date(now + mins * 60000).toISOString();
+      } else if (body.action === 'transition') {
+        const task = (next.tasks || []).find((t) => t && t.id === body.taskId);
+        if (!task) throw Object.assign(new Error(`unknown task: ${body.taskId}`), { status: 404 });
+        if (normalizeIdentity(task.owner) !== actor && agent.role !== 'team_lead') {
+          throw Object.assign(new Error(`task ${task.id} owned by ${task.owner}, not ${actor}`), { status: 403 });
+        }
+        if (!['in_progress', 'review', 'blocked', 'ready'].includes(body.status)) {
+          throw Object.assign(new Error(`invalid transition status: ${body.status}`), { status: 422 });
+        }
+        if (body.status === 'review' && (!body.handoff || !String(body.handoff.summary || '').trim() || !String(body.handoff.evidence || '').trim())) {
+          throw Object.assign(new Error('review requires handoff.summary and handoff.evidence'), { status: 422 });
+        }
+        if (body.handoff) task.handoff = { ...body.handoff, by: actor, at: new Date(now).toISOString() };
+        task.status = body.status;
+        if (body.status === 'ready') { task.owner = null; task.leaseUntil = null; }
+      } else if (body.action === 'verdict') {
+        const task = (next.tasks || []).find((t) => t && t.id === body.taskId);
+        if (!task) throw Object.assign(new Error(`unknown task: ${body.taskId}`), { status: 404 });
+        if (task.status !== 'review') throw Object.assign(new Error(`task ${task.id} must be in review`), { status: 422 });
+        if (normalizeIdentity(task.owner) === actor) throw Object.assign(new Error(`self-review blocked: ${actor}`), { status: 422 });
+        if (!['approve', 'request_changes', 'block'].includes(body.verdict) || !String(body.evidence || '').trim()) {
+          throw Object.assign(new Error('verdict and non-empty evidence required'), { status: 422 });
+        }
+        if (!Array.isArray(task.verdicts)) task.verdicts = [];
+        task.verdicts.push({ at: new Date(now).toISOString(), by: actor, verdict: body.verdict, evidence: String(body.evidence).trim() });
+      } else if (body.action === 'confirm_done') {
+        const task = (next.tasks || []).find((t) => t && t.id === body.taskId);
+        if (!task) throw Object.assign(new Error(`unknown task: ${body.taskId}`), { status: 404 });
+        if (agent.role !== 'team_lead') throw Object.assign(new Error('only team_lead can confirm_done'), { status: 403 });
+        if (normalizeIdentity(task.owner) === actor) throw Object.assign(new Error('lead cannot self-confirm own task'), { status: 422 });
+        if (task.status !== 'review') throw Object.assign(new Error(`task ${task.id} must be in review`), { status: 422 });
+        const verdicts = Array.isArray(task.verdicts) ? task.verdicts : [];
+        if (!verdicts.some((v) => v && v.verdict === 'approve' && String(v.evidence || '').trim() && normalizeIdentity(v.by) !== normalizeIdentity(task.owner))
+          || verdicts.some((v) => v && (v.verdict === 'block' || v.verdict === 'request_changes'))) {
+          throw Object.assign(new Error('confirm_done requires non-owner approve verdict with evidence and no unresolved block'), { status: 422 });
+        }
+        task.status = 'done';
+        task.confirmedBy = actor;
+        task.confirmedAt = new Date(now).toISOString();
+        task.leaseUntil = null;
       } else {
         throw Object.assign(new Error(`unsupported action: ${body.action}`), { status: 400 });
       }
+      if (!Array.isArray(next.ledger)) next.ledger = [];
+      next.ledger.push({ seq: next.ledger.length + 1, revision: next.version, at: new Date(now).toISOString(), actor, action: body.action, taskId: body.taskId || null });
       next.freshUntil = now + 24 * 3600 * 1000;
       next.version = (next.version || 1) + 1;
       const saved = await store.save(next, sha, { action: body.action, taskId: body.taskId, actor });
