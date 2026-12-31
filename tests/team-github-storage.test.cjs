@@ -69,9 +69,21 @@ test('api/team-board.js handler: POST without TEAM_BOARD_GITHUB_TOKEN returns 50
   assert.equal(r503.statusCode, 503);
   assert.equal(JSON.parse(r503.body).code, 'DURABLE_STORAGE_NOT_CONFIGURED');
 
-  let stored = { sha: 'sha-1', content: Buffer.from(JSON.stringify({ version: 2, tasks: [] }), 'utf8').toString('base64') };
+  let putCount = 0;
+  const now = Date.now();
+  const initialBoard = {
+    sources: ['team/board.json'],
+    mode: 'live',
+    connected: true,
+    version: 2,
+    freshUntil: now + 60_000,
+    agents: [{ id: 'muse.sro', role: 'member' }, { id: 'muse.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [{ id: 'T-003', title: 'T3', status: 'ready', scope: ['team/'], owner: null }, { id: 'T-005', title: 'T5', status: 'ready', scope: ['docs/'], owner: null }],
+  };
+  let stored = { sha: 'sha-1', content: Buffer.from(JSON.stringify(initialBoard), 'utf8').toString('base64') };
   const fakeFetch = async (url, init = {}) => {
     if (!init.method || init.method === 'GET') return { ok: true, status: 200, json: async () => stored };
+    putCount += 1;
     const body = JSON.parse(init.body);
     if (body.sha !== stored.sha) return { ok: false, status: 409, json: async () => ({}) };
     stored = { sha: 'sha-2', content: body.content };
@@ -79,17 +91,39 @@ test('api/team-board.js handler: POST without TEAM_BOARD_GITHUB_TOKEN returns 50
   };
   const store = createGitHubBoardStore({ token: 'pat-1', fetchImpl: fakeFetch });
 
+  const sroToken = 'sro-secret-token';
+  const prevSroHash = process.env.MUSE_TEAM_SRO_TOKEN_HASH;
+  process.env.MUSE_TEAM_SRO_TOKEN_HASH = crypto.createHash('sha256').update(sroToken).digest('hex');
+
+  const rUnauth = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: {}, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rUnauth, { githubStore: store });
+  assert.equal(rUnauth.statusCode, 401);
+  assert.equal(putCount, 0);
+
+  const rWrong = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: { authorization: 'Bearer wrong' }, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rWrong, { githubStore: store });
+  assert.equal(rWrong.statusCode, 403);
+  assert.equal(putCount, 0);
+
+  const rMismatch = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${sroToken}` }, body: { action: 'ack', expectedRevision: 99, taskIds: ['T-003', 'T-005'] } }, rMismatch, { githubStore: store });
+  assert.equal(rMismatch.statusCode, 409);
+  assert.equal(putCount, 0);
+
   const rGet = mockRes();
   await teamBoardHandler({ method: 'GET', headers: {} }, rGet, { githubStore: store });
   assert.equal(rGet.statusCode, 200);
   assert.equal(JSON.parse(rGet.body).storageSha, 'sha-1');
 
   const rPost = mockRes();
-  await teamBoardHandler({ method: 'POST', headers: {}, body: { action: 'ack', taskId: 'T-005' } }, rPost, { githubStore: store });
+  await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${sroToken}` }, body: { action: 'ack', expectedRevision: 2, taskIds: ['T-003', 'T-005'] } }, rPost, { githubStore: store });
   assert.equal(rPost.statusCode, 200);
+  assert.equal(JSON.parse(rPost.body).actor, 'muse.sro');
   assert.equal(JSON.parse(rPost.body).version, 3);
-  assert.equal(JSON.parse(rPost.body).storageSha, 'sha-2');
+  assert.equal(putCount, 1);
 
+  if (prevSroHash !== undefined) process.env.MUSE_TEAM_SRO_TOKEN_HASH = prevSroHash;
+  else delete process.env.MUSE_TEAM_SRO_TOKEN_HASH;
   if (prevToken !== undefined) process.env.TEAM_BOARD_GITHUB_TOKEN = prevToken;
   if (prevPath !== undefined) process.env.MUSE_TEAM_BOARD_PATH = prevPath;
 });

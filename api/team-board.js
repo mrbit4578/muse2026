@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
-const { createTeamGate } = require('../team/lib/actions.cjs');
+const { createTeamGate, credentials, identify } = require('../team/lib/actions.cjs');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
 const gate = createTeamGate();
 
@@ -165,12 +165,43 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
         res.statusCode = 200;
         return res.end(JSON.stringify({ ok: true, board, storageSha: sha, blocked: false }));
       }
+      const actor = identify(req, credentials());
+      const body = req.body || {};
+      if (body.expectedRevision === undefined || body.expectedRevision === null || !Number.isSafeInteger(Number(body.expectedRevision))) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ ok: false, error: 'expectedRevision (integer) is required' }));
+      }
+      if (Number(body.expectedRevision) !== board.version) {
+        res.statusCode = 409;
+        return res.end(JSON.stringify({ ok: false, error: `Revision mismatch: expected ${body.expectedRevision}, current is ${board.version}` }));
+      }
+      const now = Date.now();
+      const errs = validateBoard(board, now);
+      if (errs.length) {
+        res.statusCode = 422;
+        return res.end(JSON.stringify({ ok: false, error: errs.join('; ') }));
+      }
       const next = structuredClone(board);
-      next.freshUntil = Date.now() + 24 * 3600 * 1000;
+      const agent = (next.agents || []).find((a) => normalizeIdentity(a.id) === actor);
+      if (!agent) {
+        res.statusCode = 403;
+        return res.end(JSON.stringify({ ok: false, error: `unknown agent: ${actor}` }));
+      }
+      if (body.action === 'ack') {
+        const taskIds = Array.isArray(body.taskIds) ? [...new Set(body.taskIds.map(String))] : [];
+        if (!taskIds.length) throw Object.assign(new Error('ACK requires non-empty taskIds'), { status: 400 });
+        agent.boardAck = { event: 'board_ack', version: next.version, taskIds };
+      } else if (body.action === 'heartbeat') {
+        if (!next.heartbeats || typeof next.heartbeats !== 'object') next.heartbeats = {};
+        next.heartbeats[actor] = new Date(now).toISOString();
+      } else {
+        throw Object.assign(new Error(`unsupported action: ${body.action}`), { status: 400 });
+      }
+      next.freshUntil = now + 24 * 3600 * 1000;
       next.version = (next.version || 1) + 1;
-      const saved = await store.save(next, sha, { action: req.body?.action || 'update', taskId: req.body?.taskId, actor: 'api' });
+      const saved = await store.save(next, sha, { action: body.action, taskId: body.taskId, actor });
       res.statusCode = 200;
-      return res.end(JSON.stringify({ ok: true, version: next.version, storageSha: saved.sha }));
+      return res.end(JSON.stringify({ ok: true, actor, version: next.version, storageSha: saved.sha }));
     }
     const state = loadTeamBoardState({ req, ...options });
     if (!state.ok) gate.reset();

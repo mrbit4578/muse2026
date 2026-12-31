@@ -190,4 +190,4 @@ function createTeamGate() {
   return { handle, reset() { current = null; } };
 }
 
-module.exports = { createTeamGate };
+module.exports = { createTeamGate, credentials, identify };
