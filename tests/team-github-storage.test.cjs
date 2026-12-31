@@ -142,6 +142,9 @@ test('Vercel Blob store: missing token 503, round-trip, and 412/409 CAS conflict
     if (!init.method || init.method === 'GET') {
       return { ok: true, status: 200, headers: { get: () => blob.etag }, json: async () => blob.body };
     }
+    if (init.headers['x-vercel-blob-access'] !== 'private') {
+      return { ok: false, status: 400, json: async () => ({}) };
+    }
     if (init.headers['if-match'] && init.headers['if-match'] !== blob.etag) {
       return { ok: false, status: 412, json: async () => ({}) };
     }
