@@ -126,9 +126,9 @@ function controlErrors(board, now) {
     }
     if (agentIds.has(id)) errors.push(`duplicate agent: ${id}`);
     agentIds.add(id);
-    const role = id === 'muse.mrbit' ? 'team_lead' : 'member';
+    const validRole = id === 'muse.mrbit' ? a.role === 'team_lead' : (a.role === 'member' || a.role === 'reviewer');
     if (a.active !== undefined && a.active !== true) errors.push('inactive agent');
-    if (a.role !== role) errors.push(`agent ${id}: bad role ${a.role}`);
+    if (!validRole) errors.push(`agent ${id}: bad role ${a.role}`);
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
