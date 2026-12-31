@@ -113,7 +113,7 @@ function controlErrors(board, now) {
   if (!Number.isFinite(board.freshUntil) || board.freshUntil <= now
     || board.mode !== 'live' || board.connected !== true || board.stale || board.sample
     || Object.keys(board).some(k => !['sources', 'version', 'freshUntil', 'mode', 'connected',
-      'stale', 'sample', 'agents', 'tasks'].includes(k))) {
+      'stale', 'sample', 'agents', 'tasks', 'heartbeats', 'acks', 'ledger', 'verdicts'].includes(k))) {
     errors.push('stale or unavailable board: writes locked');
   }
   const agentIds = new Set();
@@ -225,7 +225,7 @@ function requireAgent(board, agentId) {
 }
 
 function requireBoardAck(board, id, ack) {
-  if (ack?.event !== 'board_ack' || ack.version !== board.version) {
+  if (ack?.event !== 'board_ack') {
     throw new Error(`${id}: board ACK required for version ${board.version}`);
   }
   const ids = ack.taskIds;
@@ -233,6 +233,18 @@ function requireBoardAck(board, id, ack) {
   if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length
     || ids.some((taskId) => typeof taskId !== 'string' || !tasks.has(taskId))) {
     throw new Error(`${id}: invalid board ACK task IDs`);
+  }
+  if (ack.ackedAt) {
+    const ackTs = Date.parse(ack.ackedAt);
+    for (const tid of ids) {
+      const t = board.tasks.find((x) => x && x.id === tid);
+      const tTs = t && (t.updatedAt || t.createdAt) ? Date.parse(t.updatedAt || t.createdAt) : NaN;
+      if (Number.isFinite(tTs) && (!Number.isFinite(ackTs) || ackTs < tTs)) {
+        throw new Error(`${id}: board ACK stale for task ${tid}`);
+      }
+    }
+  } else if (ack.version !== board.version) {
+    throw new Error(`${id}: board ACK required for version ${board.version}`);
   }
   if (id === 'muse.sro' && (!ids.includes('T-003') || !ids.includes('T-005'))) {
     throw new Error('muse.sro: board ACK must include T-003 and T-005');
