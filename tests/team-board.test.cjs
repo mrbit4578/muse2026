@@ -2,24 +2,43 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  validateBoard, claimTask, heartbeat, transition, confirmDone,
+  validateBoard,
   canonicalScopeEntry, scopeOverlap,
 } = require('../team/lib/board.cjs');
 
-const NOW = Date.parse('2026-12-28T00:00:00Z');
+const { fixture, LEAD, NOW } = require('./team-control-fixture.cjs');
+
+// Exercise the original reducer cases through authenticated reads and ACKs.
+function run(board, id, now, action) {
+  const f = fixture(structuredClone(board) ?? {}, now);
+  const views = f.team();
+  const result = action(f.api, id, views[id]);
+  Object.assign(board, f.board);
+  return result;
+}
+function claimTask(b, task, id, now, minutes) {
+  return run(b, id, now, (api, h, v) => api.claimTask(h, v, task, minutes));
+}
+function renewLeases(b, id, now, minutes) {
+  return run(b, id, now, (api, h, v) => api.renewLeases(h, v, minutes));
+}
+function transition(b, task, id, status, handoff, now, minutes) {
+  return run(b, id, now, (api, h, v) => api.transition(h, v, task, status, handoff, minutes));
+}
+function confirmDone(b, task, id, now) {
+  return run(b, id, now, (api, h, v) => api.confirmDone(h, v, task));
+}
+
 const HANDOFF = { summary: 'x', evidence: 'test pass', nextStep: 'lead review' };
 const board = () => ({
   sources: ['team/board.json'],
-  version: 1,
+  version: 1, mode: 'live', connected: true,
   freshUntil: NOW + 2 * 86400000,
   agents: [
-    { id: 'mese.mrbit', role: 'team_lead' },
+    { id: LEAD, role: 'team_lead' },
     { id: 'muse.h', role: 'member' },
     { id: 'muse.sro', role: 'member' },
-  ].map((agent) => ({
-    ...agent,
-    boardAck: { event: 'board_ack', version: 1, taskIds: ['T1', 'T2', 'T3', 'T-003', 'T-005'] },
-  })),
+  ],
   tasks: [
     { id: 'T1', title: 'A', status: 'ready', scope: ['team/'], owner: null },
     { id: 'T2', title: 'B', status: 'ready', scope: ['team/lib'], owner: null },
@@ -43,25 +62,25 @@ test('claim prevents double ownership and scope overlap', () => {
   claimTask(b, 'T3', 'muse.sro', NOW);
 });
 
-test('expired lease can be reclaimed, heartbeat renews live lease only', () => {
+test('expired lease can be reclaimed, renewal extends live lease only', () => {
   const b = board();
   claimTask(b, 'T1', 'muse.h', NOW, 60);
-  assert.equal(heartbeat(b, 'muse.h', NOW + 30 * 60000, 60), 1);
+  assert.equal(renewLeases(b, 'muse.h', NOW + 30 * 60000, 60), 1);
   claimTask(b, 'T1', 'muse.sro', NOW + 91 * 60000, 60);
   assert.equal(b.tasks[0].owner, 'muse.sro');
 });
 
-test('blocker: heartbeat cannot resurrect an expired lease', () => {
+test('blocker: renewal cannot resurrect an expired lease', () => {
   const b = board();
   claimTask(b, 'T1', 'muse.h', NOW, 60);
   const lease = b.tasks[0].leaseUntil;
-  assert.equal(heartbeat(b, 'muse.h', NOW + 61 * 60000, 60), 0);
+  assert.equal(renewLeases(b, 'muse.h', NOW + 61 * 60000, 60), 0);
   assert.equal(b.tasks[0].leaseUntil, lease); // unchanged, still expired
-  assert.throws(() => heartbeat(b, 'nobody', NOW), /unknown agent/);
+  assert.throws(() => renewLeases(b, 'nobody', NOW), /invalid session/);
   // owner must re-claim; transition on a dead lease is refused
   assert.throws(() => transition(b, 'T1', 'muse.h', 'in_progress', null, NOW + 61 * 60000), /lease expired/);
   claimTask(b, 'T1', 'muse.h', NOW + 61 * 60000, 60);
-  assert.equal(heartbeat(b, 'muse.h', NOW + 62 * 60000, 60), 1);
+  assert.equal(renewLeases(b, 'muse.h', NOW + 62 * 60000, 60), 1);
 });
 
 test('blocker: null owner is explicit and cannot transition/confirm', () => {
@@ -121,7 +140,7 @@ test('blocker: claim only from claimable states, idempotent for same owner', () 
       owner: status === 'backlog' ? null : 'muse.h',
       leaseUntil: status === 'backlog' ? null : new Date(NOW + 3600000).toISOString(),
       ...(status === 'review' || status === 'done' ? { handoff: HANDOFF } : {}),
-      ...(status === 'done' ? { confirmedBy: 'mese.mrbit' } : {}),
+      ...(status === 'done' ? { confirmedBy: LEAD } : {}),
     };
     assert.throws(() => claimTask(c, 'T3', 'muse.sro', NOW), /cannot be claimed|already owned/, status);
   }
@@ -132,16 +151,16 @@ test('blocker: done requires review + lead confirmation', () => {
   claimTask(b, 'T1', 'muse.h', NOW);
   transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
   assert.throws(() => transition(b, 'T1', 'muse.h', 'done', HANDOFF, NOW), /confirmDone/);
-  assert.throws(() => confirmDone(b, 'T1', 'mese.mrbit', NOW), /must be in review/);
+  assert.throws(() => confirmDone(b, 'T1', LEAD, NOW), /must be in review/);
   assert.throws(() => transition(b, 'T1', 'muse.h', 'review', { summary: 'x' }, NOW), /handoff\.evidence/);
   transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
   assert.throws(() => confirmDone(b, 'T1', 'muse.h', NOW), /only the team_lead/);
-  confirmDone(b, 'T1', 'mese.mrbit', NOW);
+  confirmDone(b, 'T1', LEAD, NOW);
   assert.equal(b.tasks[0].status, 'done');
   assert.equal(b.tasks[0].confirmedBy, 'muse.mrbit');
   assert.equal(b.tasks[0].selfConfirmed, false);
   const snapshot = JSON.stringify(b.tasks[0]);
-  confirmDone(b, 'T1', 'mese.mrbit', NOW + 60000); // idempotent
+  confirmDone(b, 'T1', LEAD, NOW + 60000); // idempotent
   assert.equal(JSON.stringify(b.tasks[0]), snapshot);
   assert.deepEqual(validateBoard(b, NOW), []);
 });
@@ -151,22 +170,22 @@ test('lead can send review back for rework with a fresh lease', () => {
   claimTask(b, 'T1', 'muse.h', NOW, 60);
   transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
   transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
-  transition(b, 'T1', 'mese.mrbit', 'in_progress', null, NOW + 90 * 60000, 60);
-  assert.equal(heartbeat(b, 'muse.h', NOW + 91 * 60000, 60), 1);
+  transition(b, 'T1', LEAD, 'in_progress', null, NOW + 90 * 60000, 60);
+  assert.equal(renewLeases(b, 'muse.h', NOW + 91 * 60000, 60), 1);
 });
 
 test('backlog -> ready is lead-only', () => {
   const b = board();
   b.tasks[0] = { ...b.tasks[0], status: 'backlog' };
   assert.throws(() => transition(b, 'T1', 'muse.h', 'ready', null, NOW), /team_lead/);
-  transition(b, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  transition(b, 'T1', LEAD, 'ready', null, NOW);
   claimTask(b, 'T1', 'muse.h', NOW);
 });
 
 test('LEASE: missing/invalid leaseUntil, invalid now/leaseMinutes', () => {
   const b = board();
   b.tasks[0] = { ...b.tasks[0], status: 'claimed', owner: 'muse.h', leaseUntil: null };
-  assert.equal(heartbeat(b, 'muse.h', NOW, 60), 0);
+  assert.equal(renewLeases(b, 'muse.h', NOW, 60), 0);
   assert.equal(b.tasks[0].leaseUntil, null);
   assert.throws(() => transition(b, 'T1', 'muse.h', 'in_progress', null, NOW), /lease expired/);
   assert.match(validateBoard(b, NOW).join(), /active without valid leaseUntil/);
@@ -185,17 +204,17 @@ test('NULL: malformed board/agents/tasks do not throw TypeError', () => {
   assert.equal(scopeOverlap(null, ['team']), true);
   assert.equal(scopeOverlap(['team'], [null, 123]), true);
   assert.throws(() => claimTask(null, 'T1', 'muse.h', NOW), /board must have agents/);
-  assert.throws(() => heartbeat(null, 'muse.h', NOW), /board must have agents/);
+  assert.throws(() => renewLeases(null, 'muse.h', NOW), /board must have agents/);
   assert.throws(() => transition(null, 'T1', 'muse.h', 'in_progress', null, NOW), /board must have agents/);
-  assert.throws(() => confirmDone(null, { taskId: 'T1', by: 'mese.mrbit', now: NOW }), /board must have agents/);
+  assert.throws(() => confirmDone(null, 'T1', LEAD, NOW), /board must have agents/);
 });
 
-test('LEAD: confirmDone object-arg form and agent validation', () => {
+test('LEAD: session-bound confirmation and agent validation', () => {
   const b = board();
   claimTask(b, 'T1', 'muse.h', NOW);
   transition(b, 'T1', 'muse.h', 'in_progress', null, NOW);
   transition(b, 'T1', 'muse.h', 'review', HANDOFF, NOW);
-  confirmDone(b, { taskId: 'T1', by: 'mese.mrbit', now: NOW + 1000 });
+  confirmDone(b, 'T1', LEAD, NOW + 1000);
   assert.equal(b.tasks[0].status, 'done');
   assert.equal(b.tasks[0].leaseUntil, null);
   assert.equal(b.tasks[0].history.at(-1).event, 'done');
@@ -222,7 +241,7 @@ test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () =>
   assert.throws(() => claimTask(c, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*awaiting lead/);
   assert.equal(c.tasks[0].owner, 'muse.h');
   // Lead can still confirm long after the lease timestamp passes.
-  confirmDone(c, 'T1', 'mese.mrbit', NOW + 86400000);
+  confirmDone(c, 'T1', LEAD, NOW + 86400000);
   assert.equal(c.tasks[0].status, 'done');
 
   const d = board();
@@ -236,21 +255,21 @@ test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () =>
   assert.equal(d.tasks[0].owner, 'muse.sro');
 });
 
-test('BLOCKER Gemini: blocked heartbeat keeps owner, lead rescue release', () => {
+test('BLOCKER Gemini: blocked renewal keeps owner, lead rescue release', () => {
   const b = board();
   claimTask(b, 'T1', 'muse.h', NOW, 60);
   transition(b, 'T1', 'muse.h', 'blocked', null, NOW);
-  assert.equal(heartbeat(b, 'muse.h', NOW + 30 * 60000, 60), 1);
+  assert.equal(renewLeases(b, 'muse.h', NOW + 30 * 60000, 60), 1);
   assert.throws(() => claimTask(b, 'T1', 'muse.sro', NOW + 30 * 60000), /cannot be claimed/);
   // Lead can release someone else's blocked task; a member cannot.
   assert.throws(() => transition(b, 'T1', 'muse.sro', 'ready', null, NOW), /owned by muse\.h/);
-  transition(b, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  transition(b, 'T1', LEAD, 'ready', null, NOW);
   assert.equal(b.tasks[0].owner, null);
   // Ownerless blocked (corrupt board) is lead-rescuable, and flagged.
   const c = board();
   c.tasks[0] = { ...c.tasks[0], status: 'blocked', owner: null, leaseUntil: null };
   assert.match(validateBoard(c, NOW).join(), /blocked without owner/);
-  transition(c, 'T1', 'mese.mrbit', 'ready', null, NOW);
+  transition(c, 'T1', LEAD, 'ready', null, NOW);
   assert.equal(c.tasks[0].status, 'ready');
 });
 
@@ -263,7 +282,7 @@ test('BLOCKER Gemini: review scope stays reserved, rework cannot collide', () =>
   // still cannot claim (no scope freeing, no later rework collision).
   assert.throws(() => claimTask(b, 'T2', 'muse.sro', NOW + 86400000), /scope overlaps/);
   claimTask(b, 'T3', 'muse.sro', NOW + 86400000); // unrelated docs/ is fine
-  transition(b, 'T1', 'mese.mrbit', 'in_progress', null, NOW + 86400000, 60);
+  transition(b, 'T1', LEAD, 'in_progress', null, NOW + 86400000, 60);
   assert.deepEqual(validateBoard(b, NOW + 86400000), []);
 });
 

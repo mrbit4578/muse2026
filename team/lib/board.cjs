@@ -1,20 +1,23 @@
 'use strict';
 /**
- * Team board core — pure functions, no I/O, no secrets.
+ * Team board core — single-process control, no I/O, no secrets.
  * Invariants:
  *  - a task has at most one active owner; owner is null only when not active;
  *  - overlapping file scopes cannot be actively claimed by two different
  *    agents at the same time (comparison on canonical scope);
- *  - an expired lease is dead: heartbeat/transition cannot resurrect it,
+ *  - an expired lease is dead: renewal/transition cannot resurrect it,
  *    the task must be re-claimed (claimed/in_progress only: `review` waits
  *    on the lead and `blocked` keeps its owner, neither can be hijacked
  *    by claiming after the lease lapses);
  *  - scope checks fail closed: an empty/invalid scope overlaps everything;
  *  - `done` is only reached from `review` via confirmDone() by the lead.
  */
-const STATUSES = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
+const STATUSES = Object.freeze(['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked']);
 const ACTIVE = new Set(['claimed', 'in_progress', 'review']);
 const CLAIMABLE = new Set(['ready']); // + expired claimed/in_progress (reclaim)
+const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const bound = new WeakSet();
 const TEAM = ['muse.mrbit', 'muse.h', 'muse.sro'];
 const BOARD_SOURCE = 'team/board.json';
 
@@ -108,7 +111,9 @@ function controlErrors(board, now) {
   }
   if (!Number.isSafeInteger(board.version) || board.version < 1) errors.push('invalid board version');
   if (!Number.isFinite(board.freshUntil) || board.freshUntil <= now
-    || board.stale || board.sample || board.connected === false) {
+    || board.mode !== 'live' || board.connected !== true || board.stale || board.sample
+    || Object.keys(board).some(k => !['sources', 'version', 'freshUntil', 'mode', 'connected',
+      'stale', 'sample', 'agents', 'tasks'].includes(k))) {
     errors.push('stale or unavailable board: writes locked');
   }
   const agentIds = new Set();
@@ -122,11 +127,24 @@ function controlErrors(board, now) {
     if (agentIds.has(id)) errors.push(`duplicate agent: ${id}`);
     agentIds.add(id);
     const role = id === 'muse.mrbit' ? 'team_lead' : 'member';
+    if (a.active !== undefined && a.active !== true) errors.push('inactive agent');
     if (a.role !== role) errors.push(`agent ${id}: bad role ${a.role}`);
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
+  if (agentIds.size !== TEAM.length) errors.push('incomplete registry');
+  const tasks = new Set();
   for (const t of board.tasks) {
+    if (typeof t?.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
+    if (tasks.has(t.id)) errors.push(`duplicate task: ${t.id}`);
+    tasks.add(t.id);
+    const history = t?.history ?? [];
+    if (!Array.isArray(history) || history.some(e => !canonicalId(e?.by)
+        || (e.previousOwner != null && !canonicalId(e.previousOwner))
+        || (e.implementer != null && !canonicalId(e.implementer))) ||
+        [t?.handoff?.by, t?.confirmedBy, t?.implementer].some(id => id != null && !canonicalId(id))) {
+      errors.push('unknown agent in history');
+    }
     if (t?.owner == null) continue;
     if (typeof t.owner !== 'string' || !t.owner.trim()) {
       errors.push(`task ${t.id}: owner must be an agent id or null`);
@@ -141,11 +159,7 @@ function validateBoard(board, now = Date.now()) {
   const errors = controlErrors(board, now);
   if (errors.length) return errors;
 
-  const taskIds = new Set();
   for (const t of board.tasks) {
-    if (!t || typeof t.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
-    if (taskIds.has(t.id)) errors.push(`duplicate task: ${t.id}`);
-    taskIds.add(t.id);
     if (!STATUSES.includes(t.status)) errors.push(`task ${t.id}: bad status ${t.status}`);
     if (ACTIVE.has(t.status) && !t.owner) errors.push(`task ${t.id}: active without owner (owner is null)`);
     if (t.status === 'blocked' && !t.owner) errors.push(`task ${t.id}: blocked without owner (owner is null)`);
@@ -225,11 +239,13 @@ function requireBoardAck(board, id, ack) {
   }
 }
 
-function ackBoard(board, agentId, ack, now = Date.now()) {
-  requireWritableBoard(board, now);
-  const agent = requireAgent(board, agentId);
-  requireBoardAck(board, canonicalId(agent.id), ack);
-  agent.boardAck = { event: 'board_ack', version: board.version, taskIds: [...ack.taskIds] };
+function requireIndependent(task, id) {
+  if ([task.owner, task.handoff?.by, task.implementer].some(value => canonicalId(value) === id) ||
+      task.history?.some(e => canonicalId(e.previousOwner) === id || canonicalId(e.implementer) === id ||
+        (canonicalId(e.by) === id && (['claim', 'reclaim', 'review'].includes(e.event) ||
+          (e.event === 'in_progress' && !e.implementer))))) {
+    throw new Error('self-review forbidden');
+  }
 }
 
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
@@ -245,14 +261,6 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   agentId = canonicalId(requireAgent(board, agentId).id);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
-  for (const id of TEAM) {
-    const ack = requireAgent(board, id).boardAck;
-    requireBoardAck(board, id, ack);
-    if (id === agentId && !ack.taskIds.includes(taskId)) {
-      throw new Error(`${id}: board ACK missing task ${taskId}`);
-    }
-  }
-
   const expired = leaseExpired(task, now);
   // Only claimed/in_progress can be reclaimed. Review (awaiting lead) and
   // blocked (owner waiting on a dependency) are never claimable, expired
@@ -288,18 +296,17 @@ function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120)
   return task;
 }
 
-function heartbeat(board, agentId, now = Date.now(), leaseMinutes = 120) {
+function renewLeases(board, agentId, visible, now, leaseMinutes = 120) {
   requireWritableBoard(board, now);
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   agentId = canonicalId(requireAgent(board, agentId).id);
   let renewed = 0;
   for (const t of board.tasks) {
     if (!t) continue;
-    // Only live leases renew. An expired/missing/invalid lease stays dead (re-claim
-    // instead); `review` waits on the lead, so it is not heartbeated.
-    // `blocked` does heartbeat: its owner is alive, just waiting.
+    // Blocked work can renew a live lease. Review waits on the lead.
     if ((t.status === 'claimed' || t.status === 'in_progress' || t.status === 'blocked')
       && canonicalId(t.owner) === agentId && !leaseExpired(t, now)) {
+      if (!visible.includes(t.id)) throw new Error('board ACK missing task ' + t.id);
       t.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
       renewed += 1;
     }
@@ -358,6 +365,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
     task.handoff = { ...handoff, by: agentId, at: new Date(now).toISOString() };
   }
   const fromReview = task.status === 'review';
+  if (fromReview) requireIndependent(task, agentId);
   if (fromReview && status === 'in_progress') {
     // Rework re-enters active work: it must not collide with a scope that
     // was claimed meanwhile (fail-closed overlap included).
@@ -373,24 +381,22 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (fromReview && status === 'in_progress') { // rework gets a fresh lease
     task.leaseUntil = new Date(now + leaseMinutes * 60000).toISOString();
   }
-  task.history = [...(Array.isArray(task.history) ? task.history : []), { at: new Date(now).toISOString(), by: agentId, event: status }];
+  task.history = [...(Array.isArray(task.history) ? task.history : []), {
+    at: new Date(now).toISOString(), by: agentId, event: status,
+    ...(fromReview && status === 'in_progress' ? { implementer: task.owner } : {}),
+  }];
   return task;
 }
 
 /** Lead-only gate: review -> done. Idempotent for the same lead. */
-function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
-  let taskId = taskIdOrOpts;
-  if (taskIdOrOpts && typeof taskIdOrOpts === 'object') {
-    taskId = taskIdOrOpts.taskId;
-    leadId = taskIdOrOpts.by;
-    now = taskIdOrOpts.now !== undefined ? taskIdOrOpts.now : Date.now();
-  }
+function confirmDone(board, taskId, leadId, now) {
   requireWritableBoard(board, now);
   const agent = requireAgent(board, leadId);
   leadId = canonicalId(agent.id);
   if (agent.role !== 'team_lead') throw new Error(`only the team_lead can confirm done, ${leadId} is ${agent.role}`);
   const task = board.tasks.find((t) => t && t.id === taskId);
   if (!task) throw new Error(`unknown task: ${taskId}`);
+  requireIndependent(task, leadId);
   if (task.status === 'done' && canonicalId(task.confirmedBy) === leadId) return task; // idempotent
   if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to confirm done, got ${task.status}`);
   if (!task.owner) throw new Error(`task ${taskId} has no owner (owner is null); cannot confirm done`);
@@ -402,13 +408,150 @@ function confirmDone(board, taskIdOrOpts, leadId, now = Date.now()) {
   task.status = 'done';
   task.confirmedBy = leadId;
   task.confirmedAt = new Date(now).toISOString();
-  task.selfConfirmed = canonicalId(task.owner) === leadId; // transparent when lead did the work
+  task.selfConfirmed = false;
   task.leaseUntil = null;
   task.history = [...(Array.isArray(task.history) ? task.history : []), { at: task.confirmedAt, by: leadId, event: 'done' }];
   return task;
 }
 
+// Trusted, synchronous host bindings. Keep the publisher's record, clock,
+// session resolver and audit log private. Callers get only the frozen API.
+function createBoardControl({ authority, authenticate, audit, clock = Date.now, allowLegacyLead = false }) {
+  if (!authority || bound.has(authority) || !Array.isArray(audit) ||
+      typeof authenticate !== 'function' || typeof clock !== 'function') {
+    throw new Error('missing or duplicate board binding');
+  }
+  bound.add(authority);
+  const sessions = new Map();
+  let last;
+
+  function current() {
+    try {
+      requireWritableBoard(authority, clock());
+      const { version, agents, tasks } = authority;
+      if (last && (version < last.version || (version === last.version &&
+          (!isDeepStrictEqual(agents, last.agents) || !isDeepStrictEqual(tasks, last.tasks))))) {
+        throw new Error('board revision mismatch');
+      }
+      if (last?.version !== version) {
+        sessions.clear();
+        last = structuredClone({ version, agents, tasks });
+      }
+      return version;
+    } catch (error) {
+      sessions.clear();
+      throw error;
+    }
+  }
+
+  function principal(handle) {
+    const auth = authenticate(handle);
+    if (typeof auth?.sessionId !== 'string' || !auth.sessionId.trim()) throw new Error('invalid session');
+    const id = canonicalId(auth.agentId);
+    // Historical spellings count for conflict checks, never grant login by default.
+    if (!id || (auth.agentId.trim().toLowerCase() !== id && allowLegacyLead !== true)) {
+      throw new Error('unknown agent');
+    }
+    for (const [other, s] of sessions) {
+      if (other !== id && s.view.sessionId === auth.sessionId) throw new Error('ambiguous session');
+    }
+    return { agentId: id, sessionId: auth.sessionId };
+  }
+
+  function matches(s, auth, version) {
+    return s && s.view.agentId === auth.agentId && s.view.sessionId === auth.sessionId &&
+      s.view.version === version && clock() < s.expires;
+  }
+
+  function execute(action, handle, proof, taskId, args) {
+    const event = { action, taskId, source: BOARD_SOURCE, version: authority.version, at: clock() };
+    try {
+      const auth = principal(handle);
+      const id = auth.agentId;
+      event.agentId = id;
+      const version = current();
+      if (action === 'read') {
+        const view = { ...auth, source: BOARD_SOURCE, version, readId: randomUUID() };
+        sessions.set(id, { handle, view, expires: authority.freshUntil });
+        const board = structuredClone(authority);
+        for (const a of board.agents) delete a.boardAck; // persisted ACKs cannot prove this session
+        return { view: { ...view }, board };
+      }
+      const s = sessions.get(id);
+      const valid = matches(s, auth, version);
+      if (action === 'heartbeat') return { alive: true, visible: !!(valid && s.ack?.includes(taskId)) };
+      if (action === 'ackBoard' && valid) s.ack = null;
+      if (!valid || !isDeepStrictEqual(proof, s.view)) throw new Error('invalid or stale board view');
+      if (action === 'ackBoard') {
+        const ack = structuredClone(args);
+        requireBoardAck(authority, id, ack);
+        if (taskId != null && !ack.taskIds.includes(taskId)) throw new Error('board ACK missing task ' + taskId);
+        s.ack = ack.taskIds;
+        return true;
+      }
+      if (!s.ack) throw new Error(id + ': board ACK required');
+      if (action !== 'renewLeases' && !s.ack.includes(taskId)) throw new Error('board ACK missing task ' + taskId);
+
+      const draft = structuredClone(authority);
+      const now = clock();
+      let result;
+      switch (action) {
+        case 'claimTask':
+          for (const member of TEAM) {
+            const peer = sessions.get(member);
+            if (!peer?.ack || !matches(peer, principal(peer.handle), version)) {
+              throw new Error(member + ': board ACK required');
+            }
+          }
+          result = claimTask(draft, taskId, id, now, args);
+          break;
+        case 'renewLeases':
+          result = renewLeases(draft, id, s.ack, now, args);
+          break;
+        case 'transition':
+          result = transition(draft, taskId, id, args.status, structuredClone(args.handoff), now, args.minutes);
+          break;
+        case 'confirmDone':
+          result = confirmDone(draft, taskId, id, now);
+          break;
+        default: throw new Error('unknown action');
+      }
+      const output = structuredClone(result);
+      const changed = !isDeepStrictEqual(draft.tasks, last.tasks);
+      const nextVersion = changed ? version + 1 : version;
+      // Check at commit, after preparing the private draft. No asynchronous gap.
+      if (!Number.isSafeInteger(nextVersion) || !matches(s, principal(handle), version) ||
+          current() !== version || sessions.get(id) !== s) throw new Error('stale write');
+      audit.push({ ...event, result: 'allowed', nextVersion });
+      if (changed) {
+        authority.tasks = draft.tasks;
+        authority.version = nextVersion;
+        last = structuredClone({ version: nextVersion, agents: authority.agents, tasks: draft.tasks });
+        sessions.clear();
+      }
+      return output;
+    } catch (error) {
+      audit.push({ ...event, result: 'denied', reason: error.message });
+      if (action === 'heartbeat' && event.agentId) return { alive: true, visible: false };
+      throw error;
+    }
+  }
+
+  return Object.freeze({
+    read: h => execute('read', h),
+    heartbeat: (h, task) => execute('heartbeat', h, null, task),
+    ackBoard(h, ack, task) {
+      const { event, taskIds, ...view } = ack ?? {};
+      return execute('ackBoard', h, view, task, { event, taskIds, version: view.version });
+    },
+    claimTask: (h, view, task, minutes) => execute('claimTask', h, view, task, minutes),
+    renewLeases: (h, view, minutes) => execute('renewLeases', h, view, null, minutes),
+    transition: (h, view, task, status, handoff, minutes) =>
+      execute('transition', h, view, task, { status, handoff, minutes }),
+    confirmDone: (h, view, task) => execute('confirmDone', h, view, task),
+  });
+}
+
 module.exports = {
-  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired,
-  validateBoard, ackBoard, claimTask, heartbeat, transition, confirmDone,
+  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired, validateBoard, createBoardControl,
 };
