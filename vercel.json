@@ -1,7 +1,7 @@
 {
   "version": 2,
   "name": "api-muse-2026",
-  "git": { "deploymentEnabled": { "team/control-sprint0-1": false, "team/coordination-screen": false, "team/coordination-board-include": false, "team/coordination-same-origin": false, "team/control-sprint2-7-coordination": false } },
+  "git": { "deploymentEnabled": { "team/control-sprint0-1": false, "team/coordination-screen": false, "team/coordination-board-include": false, "team/coordination-same-origin": false, "team/control-sprint2-7-coordination": false, "team/control-sprint2-7-unified": false } },
   "builds": [
     {
       "src": "server.js",
