@@ -94,3 +94,10 @@ test('tasks group by status and missing board renders error state', () => {
   const html = renderTeamBoardHtml(missing);
   assert.match(html, /Lỗi bảng điều phối/);
 });
+
+test('vercel.json includes team/board.json and team/lib/** for server.js bundle', () => {
+  const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
+  const includeFiles = vercel.builds?.[0]?.config?.includeFiles || [];
+  assert.ok(includeFiles.includes('team/board.json'), 'team/board.json must be in includeFiles');
+  assert.ok(includeFiles.includes('team/lib/**'), 'team/lib/** must be in includeFiles');
+});

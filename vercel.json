@@ -1,13 +1,13 @@
 {
   "version": 2,
   "name": "api-muse-2026",
-  "git": { "deploymentEnabled": { "team/control-sprint0-1": false, "team/coordination-screen": false } },
+  "git": { "deploymentEnabled": { "team/control-sprint0-1": false, "team/coordination-screen": false, "team/coordination-board-include": false } },
   "builds": [
     {
       "src": "server.js",
       "use": "@vercel/node",
       "config": {
-        "includeFiles": ["public/**", "dist/**"]
+        "includeFiles": ["public/**", "dist/**", "team/board.json", "team/lib/**"]
       }
     }
   ],
