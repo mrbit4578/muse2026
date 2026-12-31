@@ -159,3 +159,46 @@ test('Vercel Blob store: missing token 503, round-trip, and 412/409 CAS conflict
   assert.equal(saved.sha, 'e2');
   await assert.rejects(() => store.save({ version: 4 }, 'e1'), (err) => err.status === 409);
 });
+
+test('api/team-board.js handler: claim -> transition -> verdict -> confirm_done E2E and negative gates', async () => {
+  const now = Date.now();
+  let board = {
+    sources: ['team/board.json'], mode: 'live', connected: true, version: 1, freshUntil: now + 60_000,
+    agents: [
+      { id: 'muse.mrbit', role: 'team_lead', boardAck: { event: 'board_ack', version: 1, taskIds: ['T-005'], ackedAt: new Date(now).toISOString() } },
+      { id: 'muse.h', role: 'member', boardAck: { event: 'board_ack', version: 1, taskIds: ['T-005'], ackedAt: new Date(now).toISOString() } },
+      { id: 'muse.sro', role: 'member' },
+    ],
+    heartbeats: { 'muse.mrbit': new Date(now).toISOString(), 'muse.h': new Date(now).toISOString() },
+    tasks: [{ id: 'T-005', title: 'T5', status: 'ready', scope: ['team/'], owner: null }],
+  };
+  const store = {
+    load: async () => ({ board, sha: 's1' }),
+    save: async (next) => { board = next; return { sha: 's2' }; },
+  };
+  const tok = { mrbit: 't-mrbit', h: 't-h', sro: 't-sro' };
+  const prev = [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH, process.env.MUSE_TEAM_SRO_TOKEN_HASH];
+  process.env.MUSE_TEAM_MRBIT_TOKEN_HASH = crypto.createHash('sha256').update(tok.mrbit).digest('hex');
+  process.env.MUSE_TEAM_H_TOKEN_HASH = crypto.createHash('sha256').update(tok.h).digest('hex');
+  process.env.MUSE_TEAM_SRO_TOKEN_HASH = crypto.createHash('sha256').update(tok.sro).digest('hex');
+
+  const call = async (actor, body) => {
+    const res = { statusCode: 200, headers: {}, body: '', setHeader() {}, end(s) { this.body = s; } };
+    await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${tok[actor]}` }, body }, res, { githubStore: store });
+    return { status: res.statusCode, body: JSON.parse(res.body) };
+  };
+
+  assert.equal((await call('sro', { action: 'claim', expectedRevision: 1, taskId: 'T-005' })).status, 422);
+  await call('sro', { action: 'ack', expectedRevision: 1, taskIds: ['T-005'] });
+  assert.equal((await call('sro', { action: 'claim', expectedRevision: 2, taskId: 'T-005' })).status, 422);
+  await call('sro', { action: 'heartbeat', expectedRevision: 2 });
+  assert.equal((await call('sro', { action: 'claim', expectedRevision: 3, taskId: 'T-005', scope: ['team/'] })).status, 200);
+  assert.equal((await call('sro', { action: 'transition', expectedRevision: 4, taskId: 'T-005', status: 'in_progress' })).status, 200);
+  assert.equal((await call('sro', { action: 'transition', expectedRevision: 5, taskId: 'T-005', status: 'review', handoff: { summary: 'done', evidence: 'ok', nextStep: 'review' } })).status, 200);
+  assert.equal((await call('sro', { action: 'verdict', expectedRevision: 6, taskId: 'T-005', verdict: 'approve', evidence: 'self' })).status, 422);
+  assert.equal((await call('h', { action: 'verdict', expectedRevision: 6, taskId: 'T-005', verdict: 'approve', evidence: 'verified' })).status, 200);
+  assert.equal((await call('mrbit', { action: 'confirm_done', expectedRevision: 7, taskId: 'T-005' })).status, 200);
+  assert.equal(board.tasks[0].status, 'done');
+
+  [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH, process.env.MUSE_TEAM_SRO_TOKEN_HASH] = prev;
+});
