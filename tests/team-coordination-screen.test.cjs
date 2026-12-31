@@ -171,3 +171,14 @@ test('ACK remains valid after heartbeat bumps board version, but invalidates if 
   assert.match(html, /T-003[\s\S]*ACK: muse\.h/);
   assert.match(html, /T-005[\s\S]*ACK: Chưa có/);
 });
+
+test('UI teamLogin trims key, verifies via POST heartbeat, and unlocks actions only on 200', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /const candidate = input\.value\.trim\(\);/);
+  assert.match(appJs, /action:\s*'heartbeat',\s*expectedRevision/);
+  assert.match(appJs, /teamAuthenticated = true;/);
+  assert.match(appJs, /Khóa không hợp lệ \(401\)\./);
+  assert.match(appJs, /actions\.disabled = !\(teamAuthenticated \|\| teamState\?\.readId\) \|\| Boolean\(teamState\?\.blocked\);/);
+});
