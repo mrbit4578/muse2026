@@ -29,11 +29,14 @@ function apply(api, id, view, body) {
   const fields = {
     createTask: ['taskId', 'title', 'scope'],
     ack: ['event', 'taskIds'],
+    heartbeat: [],
   };
   if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
+    case 'heartbeat':
+      return api.heartbeat(id, null, view);
     case 'ack':
       return api.ackBoard(id, { ...view, event: body.event, taskIds: body.taskIds });
     case 'createTask':
@@ -51,7 +54,7 @@ function createTeamGate() {
     const sessions = new Map([...keys.keys()].map(agentId => [agentId, { agentId, sessionId: randomUUID() }]));
     const audit = [];
     const api = createBoardControl({ authority: board, authenticate: id => sessions.get(id), audit });
-    current = { file, board, keys, api, audit, views: new Map() };
+    current = { file, board, keys, api, audit, views: new Map(), heartbeats: new Map() };
   }
 
   function handle(req, file, raw, board, state) {
@@ -66,7 +69,7 @@ function createTeamGate() {
       return state;
     }
     if (!current) bind(file, board, keys);
-    const { api, views, audit } = current;
+    const { api, views, audit, heartbeats } = current;
     if (board.version !== current.board.version) views.clear();
     for (const key of Object.keys(current.board)) {
       if (!Object.hasOwn(board, key)) delete current.board[key];
@@ -78,6 +81,8 @@ function createTeamGate() {
       views.set(id, view);
       for (const agent of state.agents) {
         agent.ack = acks[agent.id] || { acked: false, taskIds: [] };
+        const beat = heartbeats.get(agent.id);
+        if (beat && beat.until > Date.now()) agent.heartbeat = beat.result;
       }
       for (const task of Object.values(state.tasksByStatus).flat()) {
         task.ackCoverage = state.agents.filter(a => a.ack.taskIds.includes(task.id)).map(a => a.id);
@@ -99,6 +104,7 @@ function createTeamGate() {
       fd = fs.openSync(stage, 'wx', 0o600);
       if (fs.readFileSync(file, 'utf8') !== raw) reject(409, 'Board revision conflict');
       const result = apply(api, id, view, body);
+      if (body.action === 'heartbeat') heartbeats.set(id, { result, until: board.freshUntil });
       const next = current.board;
       if (next.version !== body.expectedRevision) {
         fs.writeFileSync(fd, JSON.stringify(next, null, 2) + '\n');

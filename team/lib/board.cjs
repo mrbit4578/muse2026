@@ -510,9 +510,10 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       }
       const s = sessions.get(id);
       const valid = matches(s, auth, version);
-      if (action === 'heartbeat') return { alive: true, visible: !!(valid && s.ack?.includes(taskId)) };
+      if (action === 'heartbeat' && !proof) return { alive: true, visible: !!(valid && s.ack?.includes(taskId)) };
       if (action === 'ackBoard' && valid) s.ack = null;
       if (!valid || !isDeepStrictEqual(proof, s.view)) throw new Error('invalid or stale board view');
+      if (action === 'heartbeat') return { alive: true, lastAt: new Date(event.at).toISOString() };
       if (action === 'ackBoard') {
         const ack = structuredClone(args);
         requireBoardAck(authority, id, ack);
@@ -568,14 +569,14 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       return output;
     } catch (error) {
       audit.push({ ...event, result: 'denied', reason: error.message });
-      if (action === 'heartbeat' && event.agentId) return { alive: true, visible: false };
+      if (action === 'heartbeat' && !proof && event.agentId) return { alive: true, visible: false };
       throw error;
     }
   }
 
   return Object.freeze({
     read: h => execute('read', h),
-    heartbeat: (h, task) => execute('heartbeat', h, null, task),
+    heartbeat: (h, task, view) => execute('heartbeat', h, view, task),
     ackBoard(h, ack, task) {
       const { event, taskIds, ...view } = ack ?? {};
       return execute('ackBoard', h, view, task, { event, taskIds, version: view.version });

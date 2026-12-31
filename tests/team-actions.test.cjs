@@ -133,3 +133,19 @@ test('ACK enables lead task entry once, concurrent and replayed writes conflict'
   assert.equal(f.read().tasks.at(-1).id, create.taskId);
   await f.deny(LEAD, body, 409, /revision/);
 });
+
+test('Heartbeat reports liveness without ACK, revision change or lease renewal', async t => {
+  const f = await setup(t);
+  const proof = await f.view(LEAD);
+  const body = { ...proof, action: 'heartbeat' };
+  const before = f.read();
+  await f.deny(LEAD, { ...body, event: 'board_ack' }, 400, /Unexpected/);
+  const beat = await f.request(LEAD, body);
+  assert.equal(beat.result.alive, true);
+  const state = await f.request(H);
+  const member = state.agents.find(a => a.id === LEAD);
+  assert.deepEqual(member.heartbeat, beat.result);
+  assert.equal(member.ack.acked, false);
+  assert.deepEqual(f.read(), before);
+  await f.deny(LEAD, { ...proof, ...create }, 400, /ACK required/);
+});

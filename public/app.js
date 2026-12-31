@@ -202,6 +202,10 @@ async function loadTeamBoard(action, fields = {}) {
         throw new Error(data.error);
       }
       feedback.textContent = 'Đã ghi nhận ' + action + ' · v' + data.version;
+      if (action === 'heartbeat') {
+        teamState.agents.find(agent => agent.id === agentId).heartbeat = data.result;
+        container.innerHTML = renderTeamBoardHtml(teamState);
+      }
       if (action === 'ack') {
         const member = teamState.agents.find(agent => agent.id === agentId);
         member.ack = { acked: true, version, taskIds: fields.taskIds };
