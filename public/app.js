@@ -219,6 +219,11 @@ async function loadTeamBoard(action, fields = {}) {
     const res = await fetch('/api/team/board', { headers, cache: 'no-store' });
     teamState = await res.json();
     container.innerHTML = renderTeamBoardHtml(teamState);
+    const selector = document.getElementById('teamTask');
+    const selected = selector.value;
+    const tasks = Object.values(teamState.tasksByStatus || {}).flat();
+    selector.replaceChildren(...tasks.map(task => new Option(task.id + ' · ' + task.title, task.id)));
+    if (tasks.some(task => task.id === selected)) selector.value = selected;
     identity.textContent = teamState.agentId ? teamState.agentId + ' · v' + teamState.version : 'Chưa xác thực';
   } catch (err) {
     teamState = null;
@@ -253,6 +258,9 @@ document.addEventListener('DOMContentLoaded', () => {
     event.preventDefault();
     const form = event.target;
     const fields = Object.fromEntries(new FormData(form));
+    if (!['ack', 'heartbeat', 'createTask', 'renewLeases'].includes(form.dataset.action)) {
+      fields.taskId = document.getElementById('teamTask').value;
+    }
     if (fields.scope) fields.scope = fields.scope.trim().split(/\r?\n/);
     loadTeamBoard(form.dataset.action, fields);
   });

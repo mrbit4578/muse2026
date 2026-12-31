@@ -149,3 +149,39 @@ test('Heartbeat reports liveness without ACK, revision change or lease renewal',
   assert.deepEqual(f.read(), before);
   await f.deny(LEAD, { ...proof, ...create }, 400, /ACK required/);
 });
+
+test('Scope is lead-only before claim, three ACKs enable claim, only live owners renew', async t => {
+  const f = await setup(t);
+  const scope = { action: 'setScope', taskId: 'trial', scope: ['src/'] };
+  await f.deny(H, { ...await f.ack(H), ...scope }, 400, /team_lead/);
+  await f.request(LEAD, { ...await f.ack(LEAD), ...scope });
+  assert.deepEqual(f.read().tasks[2].scope, ['src']);
+  const claim = { ...await f.ack(H), action: 'claim', taskId: 'trial' };
+  await f.ack(LEAD);
+  await f.request(SRO, { ...await f.view(SRO), action: 'heartbeat' });
+  await f.deny(H, claim, 400, /muse.sro: board ACK/);
+  await f.ack(SRO);
+  await f.request(H, claim);
+  const task = f.read().tasks[2];
+  assert.equal(task.status, 'claimed');
+  assert.equal(task.owner, H);
+  await f.deny(SRO, { ...await f.ack(SRO), action: 'renewLeases' }, 400, /No live/);
+  const lead = await f.ack(LEAD);
+  await f.deny(LEAD, { ...lead, ...scope }, 400, /locked/);
+  await f.deny(LEAD, { ...lead, ...scope, taskId: 'T-003', scope: ['SRC/file'] }, 400, /overlaps/);
+  await f.request(H, { ...await f.ack(H), action: 'renewLeases' });
+  assert.ok(Date.parse(f.read().tasks[2].leaseUntil) > Date.parse(task.leaseUntil));
+});
+
+test('Expired lease cannot be renewed and overlapping scope cannot be claimed', async t => {
+  const f = await setup(t, board => {
+    Object.assign(board.tasks[0], { status: 'claimed', owner: H, leaseUntil: new Date(0).toISOString() });
+    Object.assign(board.tasks[1], { status: 'claimed', owner: SRO, leaseUntil: new Date(Date.now() + 60000).toISOString() });
+    board.tasks[2].scope = ['T-005/file'];
+  });
+  const view = await f.ack(H);
+  await f.deny(H, { ...view, action: 'renewLeases' }, 400, /No live/);
+  await f.ack(LEAD);
+  await f.ack(SRO);
+  await f.deny(H, { ...view, action: 'claim', taskId: 'trial' }, 400, /overlaps/);
+});

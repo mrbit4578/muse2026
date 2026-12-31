@@ -30,11 +30,23 @@ function apply(api, id, view, body) {
     createTask: ['taskId', 'title', 'scope'],
     ack: ['event', 'taskIds'],
     heartbeat: [],
+    claim: ['taskId'],
+    renewLeases: [],
+    setScope: ['taskId', 'scope'],
   };
   if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
+    case 'claim':
+      return api.claimTask(id, view, taskId);
+    case 'renewLeases': {
+      const renewed = api.renewLeases(id, view);
+      if (!renewed) reject(400, 'No live owned lease to renew');
+      return renewed;
+    }
+    case 'setScope':
+      return api.setScope(id, view, taskId, body.scope);
     case 'heartbeat':
       return api.heartbeat(id, null, view);
     case 'ack':

@@ -59,6 +59,7 @@
             <strong>${esc(t.id)}</strong> — ${esc(t.title)}
             <div class="team-task-meta">
               <span>Owner: <code>${esc(t.owner || 'unassigned')}</code></span>
+              <span>Scope: <code>${esc(t.scope.join(', '))}</code></span>
               <span>Lease: ${t.leaseUntil ? esc(t.leaseUntil) + (t.leaseExpired ? ' (Hết hạn)' : '') : 'N/A'}</span>
               <span>ACK: ${t.ackCoverage.length ? esc(t.ackCoverage.join(', ')) : 'Chưa có'}</span>
             </div>
