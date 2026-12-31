@@ -2,6 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
+const { createTeamGate } = require('../team/lib/actions.cjs');
+const gate = createTeamGate();
 
 const CANONICAL_SOURCE = 'team/board.json';
 const STATUS_ORDER = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
@@ -45,15 +47,17 @@ function loadTeamBoardState(options = {}) {
     };
   }
 
-  let board;
+  let board, raw;
   try {
-    board = JSON.parse(fs.readFileSync(boardPath, 'utf8'));
+    raw = fs.readFileSync(boardPath, 'utf8');
+    board = JSON.parse(raw);
+    if (!board || typeof board !== 'object' || Array.isArray(board)) throw new Error();
   } catch (err) {
     return {
       ok: false,
       blocked: true,
       missing: false,
-      error: `Lỗi đọc JSON bảng điều phối: ${err.message}`,
+      error: 'Lỗi đọc JSON bảng điều phối',
       blockReasons: ['Dữ liệu bảng không phải JSON hợp lệ'],
       source: { ok: false, label: 'invalid' },
       agents: [],
@@ -125,7 +129,7 @@ function loadTeamBoardState(options = {}) {
     });
   }
 
-  return {
+  const state = {
     ok: true,
     blocked: blockReasons.length > 0,
     stale,
@@ -137,14 +141,28 @@ function loadTeamBoardState(options = {}) {
     agents,
     tasksByStatus,
   };
+  if (!options.req) return state;
+  return gate.handle(options.req, boardPath, raw, board, state);
 }
 
 module.exports = function teamBoardHandler(req, res) {
-  const state = loadTeamBoardState();
-  const status = state.missing ? 404 : (state.ok ? 200 : 500);
-  res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(state));
+  res.setHeader('Cache-Control', 'no-store');
+  if (!['GET', 'POST'].includes(req.method)) {
+    res.statusCode = 405;
+    return res.end(JSON.stringify({ ok: false, error: 'GET or POST required' }));
+  }
+  try {
+    const state = loadTeamBoardState({ req });
+    if (!state.ok) gate.reset();
+    res.statusCode = state.missing ? 404 : (state.ok ? 200 : 500);
+    res.end(JSON.stringify(state));
+  } catch (err) {
+    const storage = Boolean(err.code && !err.status);
+    const conflict = /board revision mismatch|stale board view|stale write/.test(err.message);
+    res.statusCode = err.status || (storage ? 503 : conflict ? 409 : 400);
+    res.end(JSON.stringify({ ok: false, error: storage ? 'Board storage unavailable' : err.message }));
+  }
 };
 
 module.exports.loadTeamBoardState = loadTeamBoardState;

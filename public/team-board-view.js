@@ -13,6 +13,12 @@
       .replace(/"/g, '&quot;');
   }
 
+  function renderEntry(entry) {
+    const fields = Object.entries(entry).map(([key, value]) =>
+      `<strong>${esc(key)}</strong> ${esc(value)}`);
+    return '<p>' + fields.join(' · ') + '</p>';
+  }
+
   function renderTeamBoardHtml(state) {
     if (!state || !state.ok) {
       const msg = (state && state.error) ? state.error : 'Không thể tải dữ liệu bảng điều phối.';
@@ -27,7 +33,7 @@
           <ul>${(state.blockReasons || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
         </div>`
       : `<div class="team-banner team-banner-live">
-          <strong>🟢 LIVE:</strong> Bảng hợp lệ, dữ liệu còn hạn, chỉ đọc (Read-only).
+          <strong>🟢 LIVE:</strong> Bảng hợp lệ, dữ liệu còn hạn.
         </div>`;
 
     const meta = `<div class="team-meta">
@@ -59,8 +65,12 @@
             <strong>${esc(t.id)}</strong> — ${esc(t.title)}
             <div class="team-task-meta">
               <span>Owner: <code>${esc(t.owner || 'unassigned')}</code></span>
+              <span>Scope: <code>${esc(t.scope.join(', '))}</code></span>
               <span>Lease: ${t.leaseUntil ? esc(t.leaseUntil) + (t.leaseExpired ? ' (Hết hạn)' : '') : 'N/A'}</span>
               <span>ACK: ${t.ackCoverage.length ? esc(t.ackCoverage.join(', ')) : 'Chưa có'}</span>
+              ${(t.unblocks || []).map(e => `<p>Gỡ chặn · ${esc(e.by)} · ${esc(e.at)} · ${esc(e.reason)}</p>`).join('')}
+              ${t.handoff ? renderEntry(t.handoff) : ''}
+              ${(t.entries || []).map(renderEntry).join('')}
             </div>
           </li>`).join('')}
         </ul>

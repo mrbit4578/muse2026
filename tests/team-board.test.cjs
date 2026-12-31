@@ -249,7 +249,8 @@ test('BLOCKER Gemini: expired review/blocked cannot be hijacked by claim', () =>
   assert.throws(() => claimTask(d, 'T1', 'muse.sro', NOW, 60), /cannot be claimed.*blocked/);
   assert.equal(d.tasks[0].owner, 'muse.h');
   // No deadlock: owner releases expired blocked work, then it is claimable.
-  transition(d, 'T1', 'muse.h', 'ready', null, NOW);
+  assert.throws(() => transition(d, 'T1', 'muse.h', 'ready', null, NOW), /unblock reason/);
+  transition(d, 'T1', 'muse.h', 'ready', { reason: 'dependency resolved' }, NOW);
   assert.equal(d.tasks[0].owner, null);
   claimTask(d, 'T1', 'muse.sro', NOW, 60);
   assert.equal(d.tasks[0].owner, 'muse.sro');
@@ -263,13 +264,13 @@ test('BLOCKER Gemini: blocked renewal keeps owner, lead rescue release', () => {
   assert.throws(() => claimTask(b, 'T1', 'muse.sro', NOW + 30 * 60000), /cannot be claimed/);
   // Lead can release someone else's blocked task; a member cannot.
   assert.throws(() => transition(b, 'T1', 'muse.sro', 'ready', null, NOW), /owned by muse\.h/);
-  transition(b, 'T1', LEAD, 'ready', null, NOW);
+  transition(b, 'T1', LEAD, 'ready', { reason: 'dependency resolved' }, NOW);
   assert.equal(b.tasks[0].owner, null);
   // Ownerless blocked (corrupt board) is lead-rescuable, and flagged.
   const c = board();
   c.tasks[0] = { ...c.tasks[0], status: 'blocked', owner: null, leaseUntil: null };
   assert.match(validateBoard(c, NOW).join(), /blocked without owner/);
-  transition(c, 'T1', LEAD, 'ready', null, NOW);
+  transition(c, 'T1', LEAD, 'ready', { reason: 'owner missing' }, NOW);
   assert.equal(c.tasks[0].status, 'ready');
 });
 
