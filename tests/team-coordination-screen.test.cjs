@@ -148,3 +148,26 @@ test('renderTeamBoardHtml maps normalized {board:{...}} API payload', () => {
   assert.match(html, /Đang hoạt động \(Alive\)/);
   assert.match(html, /T-005/);
 });
+
+test('ACK remains valid after heartbeat bumps board version, but invalidates if task.updatedAt is newer', () => {
+  const html = renderTeamBoardHtml({
+    ok: true,
+    blocked: false,
+    board: {
+      sources: ['team/board.json'],
+      version: 4,
+      freshUntil: NOW + 60000,
+      agents: [
+        { id: 'muse.h', role: 'member', boardAck: { event: 'board_ack', version: 2, ackedAt: new Date(NOW).toISOString(), taskIds: ['T-003', 'T-005'] } },
+      ],
+      heartbeats: { 'muse.h': new Date(NOW + 1000).toISOString() },
+      tasks: [
+        { id: 'T-003', title: 'T3', status: 'ready', owner: null, updatedAt: new Date(NOW - 5000).toISOString() },
+        { id: 'T-005', title: 'T5', status: 'ready', owner: null, updatedAt: new Date(NOW + 5000).toISOString() },
+      ],
+    },
+  });
+  assert.match(html, /Đã ACK v2/);
+  assert.match(html, /T-003[\s\S]*ACK: muse\.h/);
+  assert.match(html, /T-005[\s\S]*ACK: Chưa có/);
+});

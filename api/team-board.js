@@ -194,7 +194,7 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
       if (body.action === 'ack') {
         const taskIds = Array.isArray(body.taskIds) ? [...new Set(body.taskIds.map(String))] : [];
         if (!taskIds.length) throw Object.assign(new Error('ACK requires non-empty taskIds'), { status: 400 });
-        agent.boardAck = { event: 'board_ack', version: next.version, taskIds };
+        agent.boardAck = { event: 'board_ack', version: next.version, taskIds, ackedAt: new Date(now).toISOString() };
       } else if (body.action === 'heartbeat') {
         if (!next.heartbeats || typeof next.heartbeats !== 'object') next.heartbeats = {};
         next.heartbeats[actor] = new Date(now).toISOString();
