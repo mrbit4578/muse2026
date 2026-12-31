@@ -125,3 +125,26 @@ test('public/app.js keeps /api/team/board same-origin while rewriting other /api
     'https://router.example.com/api/accounts',
   ]);
 });
+
+test('renderTeamBoardHtml maps normalized {board:{...}} API payload', () => {
+  const html = renderTeamBoardHtml({
+    ok: true,
+    blocked: false,
+    board: {
+      sources: ['team/board.json'],
+      version: 4,
+      freshUntil: NOW + 60000,
+      agents: [
+        { id: 'muse.h', role: 'member', boardAck: { event: 'board_ack', version: 4, taskIds: ['T-003', 'T-005'] } },
+      ],
+      heartbeats: { 'muse.h': new Date(NOW).toISOString() },
+      tasks: [{ id: 'T-005', title: 'First session', status: 'ready', owner: null }],
+    },
+  });
+  assert.match(html, /team\/board\.json/);
+  assert.match(html, /Revision:<\/strong> 4/);
+  assert.match(html, /muse\.h/);
+  assert.match(html, /Đã ACK v4/);
+  assert.match(html, /Đang hoạt động \(Alive\)/);
+  assert.match(html, /T-005/);
+});

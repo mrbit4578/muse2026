@@ -19,7 +19,53 @@
     return '<p>' + fields.join(' · ') + '</p>';
   }
 
-  function renderTeamBoardHtml(state) {
+  function normalizeViewState(raw) {
+    if (!raw || !raw.ok || !raw.board) return raw;
+    const b = raw.board;
+    const version = b.version ?? raw.version ?? null;
+    const sources = Array.isArray(b.sources) ? b.sources : [];
+    const sourceOk = sources.length === 1 && sources[0] === 'team/board.json' && !Object.prototype.hasOwnProperty.call(b, 'source');
+    const hbMap = b.heartbeats && typeof b.heartbeats === 'object' ? b.heartbeats : {};
+    const agents = (Array.isArray(b.agents) ? b.agents : []).map((a) => {
+      const id = String(a.id || '').trim().toLowerCase();
+      const ack = a.boardAck || null;
+      return {
+        id,
+        role: a.role || 'member',
+        ack: {
+          acked: Boolean(ack && ack.event === 'board_ack' && version !== null && ack.version === version),
+          version: ack?.version ?? null,
+          taskIds: Array.isArray(ack?.taskIds) ? ack.taskIds : [],
+        },
+        heartbeat: { alive: Boolean(hbMap[id]), lastAt: hbMap[id] || null },
+      };
+    });
+    const tasksByStatus = {};
+    for (const t of (Array.isArray(b.tasks) ? b.tasks : [])) {
+      const s = t.status || 'backlog';
+      if (!tasksByStatus[s]) tasksByStatus[s] = [];
+      tasksByStatus[s].push({
+        id: t.id,
+        title: t.title || '',
+        owner: t.owner || null,
+        scope: Array.isArray(t.scope) ? t.scope : [],
+        leaseUntil: t.leaseUntil || null,
+        leaseExpired: false,
+        ackCoverage: agents.filter((a) => a.ack.acked && a.ack.taskIds.includes(t.id)).map((a) => a.id),
+      });
+    }
+    return {
+      ...raw,
+      source: { ok: sourceOk, label: sources.join(', ') || 'missing' },
+      version,
+      freshUntil: b.freshUntil ?? raw.freshUntil ?? null,
+      agents,
+      tasksByStatus,
+    };
+  }
+
+  function renderTeamBoardHtml(rawState) {
+    const state = normalizeViewState(rawState);
     if (!state || !state.ok) {
       const msg = (state && state.error) ? state.error : 'Không thể tải dữ liệu bảng điều phối.';
       return `<div class="team-banner team-banner-error" role="alert">
