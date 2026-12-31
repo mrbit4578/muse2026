@@ -7,14 +7,18 @@ function reject(status, message) {
   throw Object.assign(new Error(message), { status });
 }
 
-function credentials() {
+function credentials(extraHashes = {}) {
   const entries = [
     ['muse.mrbit', process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_MRBIT_TOKEN],
     ['muse.h', process.env.MUSE_TEAM_H_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN],
     ['muse.sro', process.env.MUSE_TEAM_SRO_TOKEN_HASH, process.env.MUSE_TEAM_SRO_TOKEN],
   ];
+  for (const [id, hash] of Object.entries(extraHashes || {})) {
+    if (!entries.some(([eId]) => eId === id)) entries.push([id, hash, null]);
+  }
   return new Map(entries.map(([id, hash, plain]) => {
-    if (hash && /^[a-f0-9]{64}$/i.test(hash.trim())) return [id, `sha256:${hash.trim().toLowerCase()}`];
+    const h = extraHashes?.[id] || hash;
+    if (h && /^[a-f0-9]{64}$/i.test(h.trim())) return [id, `sha256:${h.trim().toLowerCase()}`];
     if (plain && !/\s/.test(plain)) return [id, `plain:${plain}`];
     return [id, null];
   }).filter(([, v]) => v));

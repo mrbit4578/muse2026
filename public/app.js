@@ -2665,3 +2665,31 @@ async function wakeCloudVmAndRenew() {
     btn.innerHTML = '🛡️ <strong>Giữ Phiên 48h & Wake VM</strong><div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">Gia hạn hatch_vml & VM</div>';
   }
 }
+
+function copyCreatedMemberToken() {
+  const el = document.getElementById('createdMemberToken');
+  if (el && el.value && navigator.clipboard) navigator.clipboard.writeText(el.value);
+}
+
+async function createMemberKey() {
+  const token = document.getElementById('teamBearerToken')?.value?.trim() || '';
+  const memberId = document.getElementById('newMemberId')?.value?.trim() || '';
+  const role = document.getElementById('newMemberRole')?.value || 'member';
+  const displayName = document.getElementById('newMemberDisplayName')?.value?.trim() || '';
+  const box = document.getElementById('createdKeyBox');
+  const out = document.getElementById('createdMemberToken');
+  if (box) box.style.display = 'none';
+  if (out) out.value = '';
+  const g = await fetch('/api/team/board').then((r) => r.json());
+  const expectedRevision = g.board?.version ?? g.version;
+  const res = await fetch('/api/team/board', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action: 'create_member_key', expectedRevision, memberId, role, displayName }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) { alert(data.error || res.status); return; }
+  if (out) out.value = data.token;
+  if (box) box.style.display = 'block';
+  await loadTeamBoard();
+}

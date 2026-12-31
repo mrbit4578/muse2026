@@ -71,7 +71,26 @@ function createBlobBoardStore(options = {}) {
     return { sha: data.etag || null };
   }
 
-  return { load, save };
+  async function loadHashes() {
+    const listRes = await fetchImpl(`${apiBase}?prefix=${encodeURIComponent('team/member-hashes.json')}&limit=1`, { headers: authHeader });
+    if (!listRes.ok) return {};
+    const listData = await listRes.json();
+    const item = Array.isArray(listData.blobs) ? listData.blobs.find((b) => b.pathname === 'team/member-hashes.json') : null;
+    if (!item) return {};
+    const getRes = await fetchImpl(item.url, { headers: authHeader });
+    return getRes.ok ? await getRes.json() : {};
+  }
+
+  async function saveHashes(hashes) {
+    const res = await fetchImpl(`${apiBase}/team/member-hashes.json`, {
+      method: 'PUT',
+      headers: { ...authHeader, 'x-vercel-blob-access': 'private', 'x-content-type': 'application/json', 'content-type': 'application/json', 'x-add-random-suffix': '0', 'x-allow-overwrite': '1' },
+      body: JSON.stringify(hashes, null, 2) + '\n',
+    });
+    if (!res.ok) throw Object.assign(new Error(`Vercel Blob hashes PUT failed: HTTP ${res.status}`), { status: 502 });
+  }
+
+  return { load, save, loadHashes, saveHashes };
 }
 
 module.exports = { createBlobBoardStore };

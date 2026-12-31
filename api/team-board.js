@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { validateBoard, leaseExpired, canonicalScopeEntry, scopeOverlap } = require('../team/lib/board.cjs');
 const { createTeamGate, credentials, identify } = require('../team/lib/actions.cjs');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
@@ -169,7 +170,8 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
         res.statusCode = 200;
         return res.end(JSON.stringify({ ok: true, board, storageSha: sha, blocked: false }));
       }
-      const actor = identify(req, credentials());
+      const extraHashes = typeof store.loadHashes === 'function' ? await store.loadHashes() : {};
+      const actor = identify(req, credentials(extraHashes));
       const body = req.body || {};
       if (body.expectedRevision === undefined || body.expectedRevision === null || !Number.isSafeInteger(Number(body.expectedRevision))) {
         res.statusCode = 400;
@@ -262,6 +264,34 @@ module.exports = async function teamBoardHandler(req, res, options = {}) {
         task.confirmedBy = actor;
         task.confirmedAt = new Date(now).toISOString();
         task.leaseUntil = null;
+      } else if (body.action === 'create_member_key') {
+        if (agent.role !== 'team_lead') throw Object.assign(new Error('only team_lead can create_member_key'), { status: 403 });
+        const memberId = String(body.memberId || '').trim().toLowerCase();
+        if (!/^muse\.[a-z0-9-]+$/.test(memberId) || memberId === 'muse.mrbit') {
+          throw Object.assign(new Error('invalid memberId: must match muse.<slug>'), { status: 400 });
+        }
+        const role = body.role === 'reviewer' ? 'reviewer' : (body.role === 'member' ? 'member' : null);
+        if (!role) throw Object.assign(new Error('role must be member or reviewer'), { status: 400 });
+        const token = crypto.randomBytes(24).toString('hex');
+        const hash = crypto.createHash('sha256').update(token).digest('hex');
+        if (typeof store.saveHashes === 'function') {
+          await store.saveHashes({ ...extraHashes, [memberId]: hash });
+        }
+        const existing = (next.agents || []).find((a) => normalizeIdentity(a.id) === memberId);
+        if (existing) {
+          existing.role = role;
+          if (body.displayName) existing.displayName = String(body.displayName).trim();
+        } else {
+          if (!Array.isArray(next.agents)) next.agents = [];
+          next.agents.push({ id: memberId, role, ...(body.displayName ? { displayName: String(body.displayName).trim() } : {}) });
+        }
+        if (!Array.isArray(next.ledger)) next.ledger = [];
+        next.ledger.push({ seq: next.ledger.length + 1, revision: next.version, at: new Date(now).toISOString(), actor, action: 'member_key_created', taskId: memberId });
+        next.freshUntil = now + 24 * 3600 * 1000;
+        next.version = (next.version || 1) + 1;
+        const saved = await store.save(next, sha, { action: 'member_key_created', taskId: memberId, actor });
+        res.statusCode = 200;
+        return res.end(JSON.stringify({ ok: true, memberId, token, version: next.version, storageSha: saved.sha }));
       } else {
         throw Object.assign(new Error(`unsupported action: ${body.action}`), { status: 400 });
       }

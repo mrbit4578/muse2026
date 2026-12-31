@@ -25,7 +25,7 @@ function canonicalId(value) {
   if (typeof value !== 'string') return null;
   const id = value.trim().toLowerCase();
   if (id === 'mese.mrbit') return 'muse.mrbit'; // legacy registry spelling
-  return TEAM.includes(id) ? id : null;
+  return TEAM.includes(id) || /^muse\.[a-z0-9-]+$/.test(id) ? id : null;
 }
 
 /**
@@ -126,13 +126,13 @@ function controlErrors(board, now) {
     }
     if (agentIds.has(id)) errors.push(`duplicate agent: ${id}`);
     agentIds.add(id);
-    const role = id === 'muse.mrbit' ? 'team_lead' : 'member';
+    const validRole = id === 'muse.mrbit' ? a.role === 'team_lead' : (a.role === 'member' || a.role === 'reviewer');
     if (a.active !== undefined && a.active !== true) errors.push('inactive agent');
-    if (a.role !== role) errors.push(`agent ${id}: bad role ${a.role}`);
+    if (!validRole) errors.push(`agent ${id}: bad role ${a.role}`);
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
-  if (agentIds.size !== TEAM.length) errors.push('incomplete registry');
+  if (TEAM.some((id) => !agentIds.has(id))) errors.push('incomplete registry');
   const tasks = new Set();
   for (const t of board.tasks) {
     if (typeof t?.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
