@@ -84,6 +84,10 @@
           <span class="tab-icon">🧩</span>
           <span>Chrome Extension</span>
         </button>
+        <button class="tab-link" data-tab="tab-team">
+          <span class="tab-icon">🧭</span>
+          <span>Điều phối đội Muse</span>
+        </button>
       </nav>
     </div>
 
@@ -811,6 +815,21 @@
           </div>
         </div>
       </section>
+      <!-- TAB 7: TEAM COORDINATION -->
+      <section id="tab-team" class="tab-pane">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2>🧭 Điều phối đội Muse</h2>
+              <p class="subtitle">Theo dõi trạng thái bảng điều phối từ nguồn duy nhất (chế độ chỉ đọc an toàn).</p>
+            </div>
+            <button type="button" id="btnRefreshTeamBoard" class="btn-secondary">🔄 Làm mới bảng</button>
+          </div>
+          <div id="teamBoardContainer" style="margin-top:16px;">
+            <p>Đang tải dữ liệu bảng điều phối...</p>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Footer -->
@@ -965,6 +984,7 @@
   </div>
 
   <script src="drama-timeline.js"></script>
+  <script src="team-board-view.js"></script>
   <script src="config.js"></script>
   <script src="app.js"></script>
 </body>

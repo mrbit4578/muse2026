@@ -1,0 +1,96 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { loadTeamBoardState, normalizeIdentity } = require('../api/team-board.js');
+const { renderTeamBoardHtml } = require('../public/team-board-view.js');
+
+const NOW = Date.parse('2026-12-31T00:00:00Z');
+
+function writeTempBoard(data) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-team-screen-'));
+  const file = path.join(dir, 'board.json');
+  fs.writeFileSync(file, JSON.stringify(data), 'utf8');
+  return file;
+}
+
+function validBoard(overrides = {}) {
+  return {
+    sources: ['team/board.json'],
+    version: 3,
+    freshUntil: NOW + 60000,
+    agents: [
+      { id: 'mese.mrbit', role: 'team_lead', boardAck: { event: 'board_ack', version: 3, taskIds: ['T-003', 'T-005'] } },
+      { id: 'Muse.H', role: 'member', boardAck: { event: 'board_ack', version: 3, taskIds: ['T-003'] } },
+      { id: 'muse.sro', role: 'member' },
+    ],
+    heartbeats: { 'muse.sro': new Date(NOW).toISOString() },
+    tasks: [
+      { id: 'T-003', title: 'Task 3', status: 'claimed', scope: ['team/'], owner: ' Muse.H ', leaseUntil: new Date(NOW + 60000).toISOString() },
+      { id: 'T-005', title: 'Task 5', status: 'ready', scope: ['docs/'], owner: null },
+    ],
+    ...overrides,
+  };
+}
+
+test('stale board shows blocked state and renders stale banner', () => {
+  const file = writeTempBoard(validBoard({ freshUntil: NOW - 1000 }));
+  const state = loadTeamBoardState({ boardPath: file, now: NOW });
+  assert.equal(state.ok, true);
+  assert.equal(state.stale, true);
+  assert.equal(state.blocked, true);
+  const html = renderTeamBoardHtml(state);
+  assert.match(html, /ĐANG KHÓA GHI/);
+  assert.match(html, /stale/);
+});
+
+test('ACK vs heartbeat rendered as distinct states', () => {
+  const file = writeTempBoard(validBoard());
+  const state = loadTeamBoardState({ boardPath: file, now: NOW });
+  const h = state.agents.find((a) => a.id === 'muse.h');
+  const sro = state.agents.find((a) => a.id === 'muse.sro');
+  assert.equal(h.ack.acked, true);
+  assert.equal(sro.ack.acked, false);
+  assert.equal(sro.heartbeat.alive, true);
+  const html = renderTeamBoardHtml(state);
+  assert.match(html, /Đã ACK v3/);
+  assert.match(html, /Chưa ACK/);
+  assert.match(html, /Đang hoạt động \(Alive\)/);
+});
+
+test('identity variants normalize to one member', () => {
+  assert.equal(normalizeIdentity(' Mese.MrBit '), 'muse.mrbit');
+  const file = writeTempBoard(validBoard({
+    agents: [
+      { id: 'mese.mrbit', role: 'team_lead' },
+      { id: '  MUSE.MRBIT ', role: 'team_lead' },
+    ],
+  }));
+  const state = loadTeamBoardState({ boardPath: file, now: NOW });
+  assert.equal(state.agents.length, 1);
+  assert.equal(state.agents[0].id, 'muse.mrbit');
+});
+
+test('wrong, duplicate, or missing source is flagged and blocked', () => {
+  for (const bad of [{ sources: ['other.json'] }, { sources: ['team/board.json', 'other.json'] }, { sources: undefined }]) {
+    const file = writeTempBoard(validBoard(bad));
+    const state = loadTeamBoardState({ boardPath: file, now: NOW });
+    assert.equal(state.source.ok, false);
+    assert.equal(state.blocked, true);
+  }
+});
+
+test('tasks group by status and missing board renders error state', () => {
+  const file = writeTempBoard(validBoard());
+  const state = loadTeamBoardState({ boardPath: file, now: NOW });
+  assert.equal(state.tasksByStatus.claimed.length, 1);
+  assert.equal(state.tasksByStatus.ready.length, 1);
+
+  const missing = loadTeamBoardState({ boardPath: path.join(os.tmpdir(), 'nonexistent-board-xyz.json'), now: NOW });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.missing, true);
+  const html = renderTeamBoardHtml(missing);
+  assert.match(html, /Lỗi bảng điều phối/);
+});

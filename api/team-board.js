@@ -1,0 +1,151 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
+
+const CANONICAL_SOURCE = 'team/board.json';
+const STATUS_ORDER = ['backlog', 'ready', 'claimed', 'in_progress', 'review', 'done', 'blocked'];
+
+function normalizeIdentity(value) {
+  if (typeof value !== 'string') return null;
+  const id = value.trim().toLowerCase();
+  if (!id) return null;
+  return id === 'mese.mrbit' ? 'muse.mrbit' : id;
+}
+
+function evaluateSource(board) {
+  const hasLegacySource = Object.prototype.hasOwnProperty.call(board, 'source');
+  const sources = Array.isArray(board.sources) ? board.sources : null;
+  if (hasLegacySource || !sources || sources.length !== 1 || sources[0] !== CANONICAL_SOURCE) {
+    return {
+      ok: false,
+      label: sources ? sources.join(', ') : (board.source || 'missing'),
+      reason: `Nguồn bảng không hợp lệ (chỉ chấp nhận duy nhất ${CANONICAL_SOURCE})`,
+    };
+  }
+  return { ok: true, label: CANONICAL_SOURCE, reason: null };
+}
+
+function loadTeamBoardState(options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const boardPath = options.boardPath
+    || process.env.MUSE_TEAM_BOARD_PATH
+    || path.join(__dirname, '..', 'team', 'board.json');
+
+  if (!fs.existsSync(boardPath)) {
+    return {
+      ok: false,
+      blocked: true,
+      missing: true,
+      error: `Không tìm thấy bảng điều phối tại ${CANONICAL_SOURCE}`,
+      blockReasons: [`Thiếu tệp nguồn ${CANONICAL_SOURCE}`],
+      source: { ok: false, label: 'missing' },
+      agents: [],
+      tasksByStatus: {},
+    };
+  }
+
+  let board;
+  try {
+    board = JSON.parse(fs.readFileSync(boardPath, 'utf8'));
+  } catch (err) {
+    return {
+      ok: false,
+      blocked: true,
+      missing: false,
+      error: `Lỗi đọc JSON bảng điều phối: ${err.message}`,
+      blockReasons: ['Dữ liệu bảng không phải JSON hợp lệ'],
+      source: { ok: false, label: 'invalid' },
+      agents: [],
+      tasksByStatus: {},
+    };
+  }
+
+  const source = evaluateSource(board);
+  const version = Number.isSafeInteger(board.version) ? board.version : (board.revision ?? null);
+  const freshUntil = Number.isFinite(board.freshUntil) ? board.freshUntil : null;
+  const updatedAt = typeof board.updatedAt === 'string' ? board.updatedAt : null;
+
+  const blockReasons = [];
+  if (!source.ok) blockReasons.push(source.reason);
+  const stale = !freshUntil || freshUntil <= now || Boolean(board.stale) || Boolean(board.sample) || board.connected === false;
+  if (stale) blockReasons.push('Dữ liệu bảng đã cũ (stale) hoặc mất kết nối — khóa mọi thao tác ghi');
+
+  const validationErrors = Array.isArray(board.agents) && Array.isArray(board.tasks)
+    ? validateBoard(board, now)
+    : ['board must have agents[] and tasks[]'];
+  if (validationErrors.length) blockReasons.push(...validationErrors);
+
+  const ackMap = board.acks && typeof board.acks === 'object' ? board.acks : {};
+  const hbMap = board.heartbeats && typeof board.heartbeats === 'object' ? board.heartbeats : {};
+
+  const agentMap = new Map();
+  for (const raw of (Array.isArray(board.agents) ? board.agents : [])) {
+    const id = normalizeIdentity(raw?.id);
+    if (!id) continue;
+    const rawAck = raw.boardAck || ackMap[id] || null;
+    const acked = Boolean(rawAck && rawAck.event === 'board_ack' && version !== null && rawAck.version === version);
+    const ackTaskIds = Array.isArray(rawAck?.taskIds) ? rawAck.taskIds : [];
+
+    const lastHb = hbMap[id] || null;
+    const hasLiveLease = (Array.isArray(board.tasks) ? board.tasks : []).some(
+      (t) => t && normalizeIdentity(t.owner) === id && !leaseExpired(t, now) && ['claimed', 'in_progress', 'blocked'].includes(t.status)
+    );
+    const alive = Boolean(lastHb) || hasLiveLease;
+
+    if (!agentMap.has(id)) {
+      agentMap.set(id, {
+        id,
+        role: raw.role || 'member',
+        ack: { acked, version: rawAck?.version ?? null, taskIds: ackTaskIds },
+        heartbeat: { alive, lastAt: lastHb },
+      });
+    }
+  }
+
+  const agents = Array.from(agentMap.values());
+  const tasksByStatus = {};
+  for (const s of STATUS_ORDER) tasksByStatus[s] = [];
+
+  for (const t of (Array.isArray(board.tasks) ? board.tasks : [])) {
+    if (!t || typeof t !== 'object') continue;
+    const status = STATUS_ORDER.includes(t.status) ? t.status : 'backlog';
+    const ackCoverage = agents
+      .filter((a) => a.ack.acked && a.ack.taskIds.includes(t.id))
+      .map((a) => a.id);
+    tasksByStatus[status].push({
+      id: t.id || '(no-id)',
+      title: t.title || '',
+      status,
+      owner: normalizeIdentity(t.owner),
+      leaseUntil: t.leaseUntil || null,
+      leaseExpired: leaseExpired(t, now),
+      scope: Array.isArray(t.scope) ? t.scope : [],
+      ackCoverage,
+    });
+  }
+
+  return {
+    ok: true,
+    blocked: blockReasons.length > 0,
+    stale,
+    source,
+    version,
+    freshUntil,
+    updatedAt,
+    blockReasons,
+    agents,
+    tasksByStatus,
+  };
+}
+
+module.exports = function teamBoardHandler(req, res) {
+  const state = loadTeamBoardState();
+  const status = state.missing ? 404 : (state.ok ? 200 : 500);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(state));
+};
+
+module.exports.loadTeamBoardState = loadTeamBoardState;
+module.exports.normalizeIdentity = normalizeIdentity;
