@@ -18,7 +18,7 @@ function routerOrigin() {
 // All same-origin API calls in the dashboard go through the configured router.
 const nativeFetch = window.fetch.bind(window);
 window.fetch = function (input, init) {
-  if (typeof input === 'string' && input.startsWith('/api/') && !/^\/api\/team\/(?:board|unblock)(?:\?|$)/.test(input)) {
+  if (typeof input === 'string' && input.startsWith('/api/') && !/^\/api\/team\/(?:board(?:\/action)?|unblock)(?:\?|$)/.test(input)) {
     input = apiUrl(input);
   }
   return nativeFetch(input, init);
@@ -181,6 +181,65 @@ document.addEventListener('DOMContentLoaded', () => {
   const btn = document.getElementById('btnRefreshTeamBoard');
   if (btn) btn.addEventListener('click', loadTeamBoard);
 });
+
+let lockedTeamIdentity = null;
+
+function toggleTeamIdentityLock() {
+  const sel = document.getElementById('teamActorSelect');
+  const btn = document.getElementById('btnLockTeamIdentity');
+  if (!sel || !btn) return;
+  if (lockedTeamIdentity) {
+    if (!confirm(`Mở khóa danh tính ${lockedTeamIdentity}?`)) return;
+    lockedTeamIdentity = null;
+    sel.disabled = false;
+    btn.textContent = '🔒 Khóa danh tính';
+  } else {
+    lockedTeamIdentity = sel.value;
+    sel.disabled = true;
+    btn.textContent = `🔓 Đang khóa: ${lockedTeamIdentity} (Đổi)`;
+  }
+}
+
+async function submitTeamAction(action) {
+  const panel = document.querySelector('.team-action-panel');
+  const resultEl = document.getElementById('teamActionResult');
+  const sel = document.getElementById('teamActorSelect');
+  const actorId = lockedTeamIdentity || (sel ? sel.value : '');
+  const expectedRevision = panel ? Number(panel.getAttribute('data-expected-revision')) : undefined;
+  const val = (id) => (document.getElementById(id)?.value || '').trim();
+  const payload = { action, actorId, expectedRevision };
+  if (action === 'brief') {
+    payload.brief = {
+      id: val('briefId'), goal: val('briefGoal'),
+      scope: val('briefScope').split(',').map((s) => s.trim()).filter(Boolean),
+      acceptance: val('briefAcceptance').split(',').map((s) => s.trim()).filter(Boolean),
+      evidenceRequired: val('briefEvidence'),
+    };
+  } else if (action === 'ack') {
+    payload.taskIds = val('ackTaskIds').split(',').map((s) => s.trim()).filter(Boolean);
+  } else if (action === 'claim') {
+    payload.taskId = val('actionTaskId');
+    payload.scope = val('claimScope').split(',').map((s) => s.trim()).filter(Boolean);
+    payload.leaseMinutes = Number(val('claimLease')) || 120;
+  } else if (action === 'block' || action === 'unblock') {
+    payload.taskId = val('actionTaskId');
+    payload.reason = val('actionReason');
+  } else if (action === 'verdict') {
+    payload.taskId = val('actionTaskId');
+    payload.verdict = val('verdictType');
+    payload.evidence = val('verdictEvidence');
+  } else if (action === 'confirm_done') {
+    payload.taskId = val('actionTaskId');
+  }
+  const res = await fetch('/api/team/board/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (resultEl) resultEl.textContent = data.ok ? `✅ v${data.version}` : `⛔ ${data.error || res.status}`;
+  if (data.ok || res.status === 409) await loadTeamBoard();
+}
 
 async function unblockTeamTask(taskId) {
   const actorEl = document.getElementById('teamUnblockActor');
