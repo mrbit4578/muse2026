@@ -152,6 +152,9 @@ function switchTab(tabId) {
   if (tabId === 'tab-accounts') {
     loadAccountsList();
   }
+  if (tabId === 'tab-team' && typeof loadTeamBoard === 'function') {
+    loadTeamBoard();
+  }
   if (tabId === 'tab-drama') {
     const dramaKeyEl = document.getElementById('dramaBoundApiKey');
     if (dramaKeyEl && currentApiKey) {
@@ -162,6 +165,23 @@ function switchTab(tabId) {
 }
 
 // 2. Auth Mode Toggles
+async function loadTeamBoard() {
+  const container = document.getElementById('teamBoardContainer');
+  if (!container) return;
+  try {
+    const res = await fetch('/api/team/board');
+    const data = await res.json();
+    container.innerHTML = renderTeamBoardHtml(data);
+  } catch (err) {
+    container.innerHTML = renderTeamBoardHtml({ ok: false, error: err.message });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const btn = document.getElementById('btnRefreshTeamBoard');
+  if (btn) btn.addEventListener('click', loadTeamBoard);
+});
+
 function initAuthModeToggles() {
   const btnCreds = document.getElementById('btnModeCreds');
   const btnCookie = document.getElementById('btnModeCookie');

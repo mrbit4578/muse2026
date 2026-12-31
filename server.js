@@ -42,6 +42,7 @@ const API_ROUTES = {
   '/api/drama/generate': require('./api/drama/generate'),
   '/api/drama/image': require('./api/drama/image'),
   '/api/accounts': require('./api/accounts'),
+  '/api/team/board': require('./api/team-board'),
   '/api/proxy-check': require('./api/proxy-check'),
   '/v1/chat/completions': require('./api/v1/chat/completions'),
   '/v1/images/generations': require('./api/v1/images/generations'),
