@@ -219,3 +219,67 @@ test('Lead and owner unblock atomically with durable actor, time, reason and tas
     await f.deny(actor, body, 409, /revision/);
   }
 });
+
+const brief = { action: 'brief', goal: 'Fix lock', outOfScope: 'UI', acceptance: 'tests pass',
+  evidence: 'TAP', blockerRoute: LEAD, stoppingRule: 'one round' };
+const verdict = { action: 'verdict', part: 'lock', verdict: 'BLOCK', evidence: 'failing test' };
+const issue = { action: 'issue', issueId: 'I-1', severity: 'P1', evidence: 'trace', status: 'open', owner: H };
+const decision = { action: 'decision', decision: 'deny', source: 'protocol', impact: 'older clients' };
+
+test('Brief, handoff, issue and decision ledgers and independent verdict survive reload', async t => {
+  const f = await setup(t);
+  const taskId = 'trial';
+  async function send(id, data) {
+    return f.request(id, { ...await f.ack(id), taskId, ...data });
+  }
+  await send(LEAD, brief);
+  await f.ack(LEAD);
+  await f.ack(SRO);
+  await send(H, { action: 'claim' });
+  await send(H, { action: 'start' });
+  await send(H, { action: 'handoff', summary: 'fix', evidence: 'TAP', nextStep: 'check' });
+  await send(SRO, issue);
+  await send(SRO, decision);
+  await send(SRO, verdict);
+  const task = (await f.request(LEAD)).tasksByStatus.review[0];
+  assert.deepEqual(task.entries.map(e => e.event), ['brief', 'issue', 'decision', 'verdict']);
+  assert.equal(task.handoff.by, H);
+  assert.equal(task.entries.at(-1).by, SRO);
+  assert.equal(task.entries.at(-1).verdict, 'BLOCK');
+  assert.equal(f.read().tasks[2].status, 'review');
+  await f.deny(LEAD, { ...await f.ack(LEAD), taskId, ...verdict }, 400, /duplicate verdict/);
+});
+
+test('Brief and handoff reject unauthorized authors, wrong states and missing evidence', async t => {
+  const f = await setup(t);
+  const taskId = 'trial';
+  const member = { ...await f.ack(H), taskId };
+  await f.deny(H, { ...member, ...brief }, 400, /team_lead/);
+  await f.deny(H, { ...member, ...verdict }, 400, /must be in review/);
+  await f.deny(H, { ...member, action: 'start' }, 400, /no owner/);
+  await f.deny(LEAD, { ...await f.ack(LEAD), taskId, ...brief, evidence: '' }, 400, /evidence/);
+  await f.ack(SRO);
+  await f.request(H, { ...member, action: 'claim' });
+  await f.deny(LEAD, { ...await f.ack(LEAD), taskId, ...brief }, 400, /locked/);
+  await f.request(H, { ...await f.ack(H), taskId, action: 'start' });
+  const handoff = { action: 'handoff', taskId, summary: 'fix', evidence: 'test', nextStep: 'review' };
+  await f.deny(SRO, { ...await f.ack(SRO), ...handoff }, 400, /owned by/);
+  await f.deny(H, { ...await f.ack(H), ...handoff, evidence: ' ' }, 400, /evidence/);
+});
+
+test('Self-review, invalid verdicts and incomplete ledger entries fail closed', async t => {
+  const f = await setup(t, board => Object.assign(board.tasks[2], {
+    status: 'review', owner: H, leaseUntil: new Date().toISOString(),
+    handoff: { summary: 'fix', evidence: 'tests', nextStep: 'review' },
+  }));
+  const taskId = 'trial';
+  const author = await f.ack(H);
+  for (const entry of [verdict, issue, decision]) {
+    await f.deny(H, { ...author, taskId, ...entry }, 400, /self-review/);
+  }
+  const reviewer = await f.ack(SRO);
+  for (const entry of [{ ...verdict, verdict: 'PASS' }, { ...verdict, evidence: '' },
+    { ...issue, owner: 'unknown' }, { ...issue, severity: 'P4' }, { ...decision, source: '' }]) {
+    await f.deny(SRO, { ...reviewer, taskId, ...entry }, 400, /invalid|required/);
+  }
+});

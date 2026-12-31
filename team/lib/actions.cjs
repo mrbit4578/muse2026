@@ -35,11 +35,29 @@ function apply(api, id, view, body) {
     setScope: ['taskId', 'scope'],
     unblock: ['taskId', 'reason'],
     block: ['taskId'],
+    start: ['taskId'],
+    handoff: ['taskId', 'summary', 'evidence', 'nextStep'],
+    brief: ['taskId', 'goal', 'outOfScope', 'acceptance', 'evidence', 'blockerRoute', 'stoppingRule'],
+    verdict: ['taskId', 'part', 'verdict', 'evidence'],
+    issue: ['taskId', 'issueId', 'severity', 'status', 'owner', 'evidence'],
+    decision: ['taskId', 'decision', 'source', 'impact'],
   };
   if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
+    case 'brief':
+    case 'verdict':
+    case 'issue':
+    case 'decision':
+      return api.entry(id, view, taskId, action, body);
+    case 'start':
+      return api.transition(id, view, taskId, 'in_progress');
+    case 'handoff': {
+      const { summary, evidence, nextStep } = body;
+      if (![summary, evidence, nextStep].every(value => typeof value === 'string')) reject(400, 'Invalid handoff');
+      return api.transition(id, view, taskId, 'review', { summary, evidence, nextStep });
+    }
     case 'block':
       return api.transition(id, view, taskId, 'blocked');
     case 'unblock':
@@ -105,7 +123,11 @@ function createTeamGate() {
       const tasks = new Map(board.tasks.map(task => [task.id, task]));
       for (const task of Object.values(state.tasksByStatus).flat()) {
         task.ackCoverage = state.agents.filter(a => a.ack.taskIds.includes(task.id)).map(a => a.id);
-        task.unblocks = (tasks.get(task.id).history || []).filter(e => e.event === 'unblock');
+        const source = tasks.get(task.id);
+        const history = source.history || [];
+        task.unblocks = history.filter(e => e.event === 'unblock');
+        task.entries = history.filter(e => ['brief', 'verdict', 'issue', 'decision'].includes(e.event));
+        if (source.status === 'review') task.handoff = source.handoff;
       }
       return { ...state, agentId: id, readId: view.readId };
     }

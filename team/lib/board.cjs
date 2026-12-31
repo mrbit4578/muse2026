@@ -285,6 +285,48 @@ function setScope(board, taskId, agentId, now, scope) {
   return task;
 }
 
+function recordEntry(board, taskId, agentId, now, kind, fields) {
+  const task = board.tasks.find(t => t.id === taskId);
+  const history = task.history || [];
+  const entry = { event: kind, by: agentId, at: new Date(now).toISOString() };
+  const text = key => requiredText(fields[key], key);
+  if (kind === 'brief') {
+    if (requireAgent(board, agentId).role !== 'team_lead') throw new Error('team_lead required');
+    if (!['backlog', 'ready'].includes(task.status)) throw new Error('brief locked after claim');
+    entry.scope = [...task.scope];
+    for (const key of ['goal', 'outOfScope', 'acceptance', 'evidence', 'blockerRoute', 'stoppingRule']) {
+      entry[key] = text(key);
+    }
+  } else {
+    if (task.status !== 'review') throw new Error('task must be in review');
+    requireIndependent(task, agentId);
+    if (kind === 'verdict') {
+      entry.part = text('part');
+      entry.verdict = text('verdict');
+      entry.evidence = text('evidence');
+      if (!['MERGE', 'BLOCK', 'FOLLOW-UP'].includes(entry.verdict)) throw new Error('invalid verdict');
+      const round = history.slice(history.findLastIndex(e => e.event === 'review') + 1);
+      if (round.some(e => e.event === 'verdict' && e.part === entry.part)) throw new Error('duplicate verdict');
+    } else if (kind === 'issue') {
+      entry.issueId = text('issueId');
+      entry.severity = text('severity');
+      entry.evidence = text('evidence');
+      entry.status = text('status');
+      entry.owner = canonicalId(text('owner'));
+      if (!entry.owner || !['P0', 'P1', 'P2', 'P3'].includes(entry.severity) ||
+          !['open', 'fixed', 'accepted', 'follow-up'].includes(entry.status)) throw new Error('invalid issue');
+    } else if (kind === 'decision') {
+      entry.decision = text('decision');
+      entry.source = text('source');
+      entry.impact = text('impact');
+    } else {
+      throw new Error('unknown entry');
+    }
+  }
+  task.history = [...history, entry];
+  return entry;
+}
+
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   // A pre-existing scope conflict between two other tasks must not deadlock
@@ -548,6 +590,9 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       const now = clock();
       let result;
       switch (action) {
+        case 'entry':
+          result = recordEntry(draft, taskId, id, now, args.kind, structuredClone(args.fields));
+          break;
         case 'unblock':
           if (draft.tasks.find(t => t.id === taskId)?.status !== 'blocked') throw new Error('task is not blocked');
           result = transition(draft, taskId, id, 'ready', { reason: args }, now);
@@ -610,6 +655,7 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
     createTask: (h, view, task, data) => execute('createTask', h, view, task, data),
     setScope: (h, view, task, scope) => execute('setScope', h, view, task, scope),
     unblock: (h, view, task, reason) => execute('unblock', h, view, task, reason),
+    entry: (h, view, task, kind, fields) => execute('entry', h, view, task, { kind, fields }),
     claimTask: (h, view, task, minutes) => execute('claimTask', h, view, task, minutes),
     renewLeases: (h, view, minutes) => execute('renewLeases', h, view, null, minutes),
     transition: (h, view, task, status, handoff, minutes) =>

@@ -13,6 +13,12 @@
       .replace(/"/g, '&quot;');
   }
 
+  function renderEntry(entry) {
+    const fields = Object.entries(entry).map(([key, value]) =>
+      `<strong>${esc(key)}</strong> ${esc(value)}`);
+    return '<p>' + fields.join(' · ') + '</p>';
+  }
+
   function renderTeamBoardHtml(state) {
     if (!state || !state.ok) {
       const msg = (state && state.error) ? state.error : 'Không thể tải dữ liệu bảng điều phối.';
@@ -63,6 +69,8 @@
               <span>Lease: ${t.leaseUntil ? esc(t.leaseUntil) + (t.leaseExpired ? ' (Hết hạn)' : '') : 'N/A'}</span>
               <span>ACK: ${t.ackCoverage.length ? esc(t.ackCoverage.join(', ')) : 'Chưa có'}</span>
               ${(t.unblocks || []).map(e => `<p>Gỡ chặn · ${esc(e.by)} · ${esc(e.at)} · ${esc(e.reason)}</p>`).join('')}
+              ${t.handoff ? renderEntry(t.handoff) : ''}
+              ${(t.entries || []).map(renderEntry).join('')}
             </div>
           </li>`).join('')}
         </ul>
