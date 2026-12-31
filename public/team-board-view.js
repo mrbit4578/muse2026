@@ -33,8 +33,9 @@
         id,
         role: a.role || 'member',
         ack: {
-          acked: Boolean(ack && ack.event === 'board_ack' && version !== null && ack.version === version),
+          acked: Boolean(ack && ack.event === 'board_ack' && Array.isArray(ack.taskIds) && ack.taskIds.length > 0),
           version: ack?.version ?? null,
+          ackedAt: ack?.ackedAt || null,
           taskIds: Array.isArray(ack?.taskIds) ? ack.taskIds : [],
         },
         heartbeat: { alive: Boolean(hbMap[id]), lastAt: hbMap[id] || null },
@@ -51,7 +52,7 @@
         scope: Array.isArray(t.scope) ? t.scope : [],
         leaseUntil: t.leaseUntil || null,
         leaseExpired: false,
-        ackCoverage: agents.filter((a) => a.ack.acked && a.ack.taskIds.includes(t.id)).map((a) => a.id),
+        ackCoverage: agents.filter((a) => a.ack.acked && a.ack.taskIds.includes(t.id) && (!t.updatedAt || !a.ack.ackedAt || Date.parse(a.ack.ackedAt) >= Date.parse(t.updatedAt))).map((a) => a.id),
       });
     }
     return {
