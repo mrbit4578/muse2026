@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
+const { createBlobBoardStore } = require('../team/lib/blob-board-store.cjs');
 const teamBoardHandler = require('../api/team-board.js');
 
 test('GitHub store: missing token throws 503 DURABLE_STORAGE_NOT_CONFIGURED', () => {
@@ -126,4 +127,32 @@ test('api/team-board.js handler: POST without TEAM_BOARD_GITHUB_TOKEN returns 50
   else delete process.env.MUSE_TEAM_SRO_TOKEN_HASH;
   if (prevToken !== undefined) process.env.TEAM_BOARD_GITHUB_TOKEN = prevToken;
   if (prevPath !== undefined) process.env.MUSE_TEAM_BOARD_PATH = prevPath;
+});
+
+test('Vercel Blob store: missing token 503, round-trip, and 412/409 CAS conflict', async () => {
+  assert.throws(
+    () => createBlobBoardStore({ token: '' }),
+    (err) => err.status === 503 && err.code === 'DURABLE_STORAGE_NOT_CONFIGURED'
+  );
+  let blob = { etag: 'e1', body: { version: 2, tasks: [] } };
+  const fakeFetch = async (url, init = {}) => {
+    if (url.includes('?prefix=')) {
+      return { ok: true, status: 200, json: async () => ({ blobs: [{ pathname: 'team/board.json', url: 'https://blob.vercel-storage.com/team/board.json', etag: blob.etag }] }) };
+    }
+    if (!init.method || init.method === 'GET') {
+      return { ok: true, status: 200, headers: { get: () => blob.etag }, json: async () => blob.body };
+    }
+    if (init.headers['if-match'] && init.headers['if-match'] !== blob.etag) {
+      return { ok: false, status: 412, json: async () => ({}) };
+    }
+    blob = { etag: 'e2', body: JSON.parse(init.body) };
+    return { ok: true, status: 200, json: async () => ({ etag: 'e2' }) };
+  };
+  const store = createBlobBoardStore({ token: 'blob-tok', fetchImpl: fakeFetch });
+  const loaded = await store.load();
+  assert.equal(loaded.board.version, 2);
+  assert.equal(loaded.sha, 'e1');
+  const saved = await store.save({ version: 3, tasks: [] }, 'e1');
+  assert.equal(saved.sha, 'e2');
+  await assert.rejects(() => store.save({ version: 4 }, 'e1'), (err) => err.status === 409);
 });
