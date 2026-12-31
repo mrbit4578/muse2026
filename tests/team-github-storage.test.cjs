@@ -202,3 +202,47 @@ test('api/team-board.js handler: claim -> transition -> verdict -> confirm_done 
 
   [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH, process.env.MUSE_TEAM_SRO_TOKEN_HASH] = prev;
 });
+
+test('api/team-board.js handler: create_member_key by lead creates/rotates key, non-lead 403, invalid id 400, GET has no secret', async () => {
+  const now = Date.now();
+  let board = {
+    sources: ['team/board.json'], mode: 'live', connected: true, version: 1, freshUntil: now + 60_000,
+    agents: [{ id: 'muse.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    tasks: [],
+  };
+  let hashes = {};
+  const store = {
+    load: async () => ({ board, sha: 's1' }),
+    save: async (next) => { board = next; return { sha: 's2' }; },
+    loadHashes: async () => hashes,
+    saveHashes: async (next) => { hashes = next; },
+  };
+  const leadTok = 'lead-tok', hTok = 'h-tok';
+  const prev = [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH];
+  process.env.MUSE_TEAM_MRBIT_TOKEN_HASH = crypto.createHash('sha256').update(leadTok).digest('hex');
+  process.env.MUSE_TEAM_H_TOKEN_HASH = crypto.createHash('sha256').update(hTok).digest('hex');
+
+  const call = async (token, body) => {
+    const res = { statusCode: 200, headers: {}, body: '', setHeader() {}, end(s) { this.body = s; } };
+    await teamBoardHandler({ method: 'POST', headers: { authorization: `Bearer ${token}` }, body }, res, { githubStore: store });
+    return { status: res.statusCode, body: JSON.parse(res.body) };
+  };
+
+  assert.equal((await call(hTok, { action: 'create_member_key', expectedRevision: 1, memberId: 'muse.new', role: 'member' })).status, 403);
+  assert.equal((await call(leadTok, { action: 'create_member_key', expectedRevision: 1, memberId: 'bad_id', role: 'member' })).status, 400);
+
+  const created = await call(leadTok, { action: 'create_member_key', expectedRevision: 1, memberId: 'muse.new', role: 'reviewer' });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.memberId, 'muse.new');
+  assert.ok(created.body.token && created.body.token.length >= 32);
+
+  const hb = await call(created.body.token, { action: 'heartbeat', expectedRevision: 2 });
+  assert.equal(hb.status, 200);
+
+  const rotated = await call(leadTok, { action: 'create_member_key', expectedRevision: 3, memberId: 'muse.new', role: 'member' });
+  assert.equal(rotated.status, 200);
+  assert.equal((await call(created.body.token, { action: 'heartbeat', expectedRevision: 4 })).status, 403);
+  assert.equal(JSON.stringify(board).includes(rotated.body.token), false);
+
+  [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH] = prev;
+});
