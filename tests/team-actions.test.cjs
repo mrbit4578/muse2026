@@ -185,3 +185,37 @@ test('Expired lease cannot be renewed and overlapping scope cannot be claimed', 
   await f.ack(SRO);
   await f.deny(H, { ...view, action: 'claim', taskId: 'trial' }, 400, /overlaps/);
 });
+
+test('Unblock rejects missing reason, non-owner, bypass and non-blocked state', async t => {
+  const f = await setup(t, board => Object.assign(board.tasks[2], { status: 'blocked', owner: H }));
+  const action = { action: 'unblock', taskId: 'trial', reason: 'resolved' };
+  await f.deny(SRO, { ...await f.ack(SRO), ...action }, 400, /owned by/);
+  const proof = await f.ack(LEAD);
+  for (const reason of [undefined, '   ', {}, true]) {
+    await f.deny(LEAD, { ...proof, ...action, reason }, 400, /unblock reason/);
+  }
+  await f.deny(LEAD, { ...proof, ...action, taskId: 'T-003' }, 400, /not blocked/);
+  await f.deny(LEAD, { ...proof, action: 'transition', status: 'ready', taskId: 'trial' }, 400, /Unknown action/);
+});
+
+test('Lead and owner unblock atomically with durable actor, time, reason and task', async t => {
+  for (const actor of [LEAD, H]) {
+    const f = await setup(t, board => Object.assign(board.tasks[2], {
+      status: 'claimed', owner: H, leaseUntil: new Date(Date.now() + 60000).toISOString(),
+    }));
+    await f.request(H, { ...await f.ack(H), taskId: 'trial', action: 'block' });
+    const proof = await f.ack(actor);
+    const body = { ...proof, action: 'unblock', taskId: 'trial', reason: '  approved  ' };
+    await f.request(actor, body);
+    const task = f.read().tasks[2];
+    assert.equal(task.status, 'ready');
+    assert.equal(task.owner, null);
+    assert.equal(task.leaseUntil, null);
+    const entry = task.history.at(-1);
+    assert.ok(Number.isFinite(Date.parse(entry.at)));
+    assert.deepEqual(entry, { event: 'unblock', by: actor, at: entry.at, reason: 'approved',
+      taskId: 'trial', previousOwner: H, from: 'blocked', to: 'ready' });
+    assert.deepEqual((await f.request(actor)).tasksByStatus.ready.at(-1).unblocks, [entry]);
+    await f.deny(actor, body, 409, /revision/);
+  }
+});

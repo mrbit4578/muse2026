@@ -62,6 +62,7 @@
               <span>Scope: <code>${esc(t.scope.join(', '))}</code></span>
               <span>Lease: ${t.leaseUntil ? esc(t.leaseUntil) + (t.leaseExpired ? ' (Hết hạn)' : '') : 'N/A'}</span>
               <span>ACK: ${t.ackCoverage.length ? esc(t.ackCoverage.join(', ')) : 'Chưa có'}</span>
+              ${(t.unblocks || []).map(e => `<p>Gỡ chặn · ${esc(e.by)} · ${esc(e.at)} · ${esc(e.reason)}</p>`).join('')}
             </div>
           </li>`).join('')}
         </ul>

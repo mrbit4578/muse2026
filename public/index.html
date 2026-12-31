@@ -842,7 +842,12 @@
             <div class="team-row">
               <label>Công việc<select id="teamTask"></select></label>
               <form data-action="claim"><button class="btn-secondary">Nhận việc</button></form>
+              <form data-action="block"><button class="btn-secondary">Đánh dấu bị chặn</button></form>
             </div>
+            <form data-action="unblock" class="team-row">
+              <label>Lý do gỡ chặn<input type="text" name="reason" required></label>
+              <button class="btn-secondary">Gỡ chặn và trả về Ready</button>
+            </form>
             <details>
               <summary>Đổi scope trước khi nhận việc (trưởng nhóm)</summary>
               <form data-action="setScope" class="team-row">

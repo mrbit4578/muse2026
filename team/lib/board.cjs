@@ -393,6 +393,11 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   if (!(TRANSITIONS[task.status] || []).includes(status)) {
     throw new Error(`task ${taskId}: transition ${task.status} -> ${status} not allowed`);
   }
+  const unblock = task.status === 'blocked' && status === 'ready';
+  const release = unblock ? {
+    event: 'unblock', taskId, from: 'blocked', to: 'ready',
+    previousOwner: canonicalId(task.owner), reason: requiredText(handoff?.reason, 'unblock reason'),
+  } : {};
   if (status === 'review') {
     for (const field of ['summary', 'evidence', 'nextStep']) {
       if (!handoff || !String(handoff[field] || '').trim()) {
@@ -420,6 +425,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
   }
   task.history = [...(Array.isArray(task.history) ? task.history : []), {
     at: new Date(now).toISOString(), by: agentId, event: status,
+    ...release,
     ...(fromReview && status === 'in_progress' ? { implementer: task.owner } : {}),
   }];
   return task;
@@ -542,6 +548,11 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       const now = clock();
       let result;
       switch (action) {
+        case 'unblock':
+          if (draft.tasks.find(t => t.id === taskId)?.status !== 'blocked') throw new Error('task is not blocked');
+          result = transition(draft, taskId, id, 'ready', { reason: args }, now);
+          event.reason = result.history.at(-1).reason;
+          break;
         case 'setScope':
           result = setScope(draft, taskId, id, now, structuredClone(args));
           break;
@@ -598,6 +609,7 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
     },
     createTask: (h, view, task, data) => execute('createTask', h, view, task, data),
     setScope: (h, view, task, scope) => execute('setScope', h, view, task, scope),
+    unblock: (h, view, task, reason) => execute('unblock', h, view, task, reason),
     claimTask: (h, view, task, minutes) => execute('claimTask', h, view, task, minutes),
     renewLeases: (h, view, minutes) => execute('renewLeases', h, view, null, minutes),
     transition: (h, view, task, status, handoff, minutes) =>

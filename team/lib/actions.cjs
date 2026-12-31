@@ -33,11 +33,17 @@ function apply(api, id, view, body) {
     claim: ['taskId'],
     renewLeases: [],
     setScope: ['taskId', 'scope'],
+    unblock: ['taskId', 'reason'],
+    block: ['taskId'],
   };
   if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
+    case 'block':
+      return api.transition(id, view, taskId, 'blocked');
+    case 'unblock':
+      return api.unblock(id, view, taskId, body.reason);
     case 'claim':
       return api.claimTask(id, view, taskId);
     case 'renewLeases': {
@@ -96,8 +102,10 @@ function createTeamGate() {
         const beat = heartbeats.get(agent.id);
         if (beat && beat.until > Date.now()) agent.heartbeat = beat.result;
       }
+      const tasks = new Map(board.tasks.map(task => [task.id, task]));
       for (const task of Object.values(state.tasksByStatus).flat()) {
         task.ackCoverage = state.agents.filter(a => a.ack.taskIds.includes(task.id)).map(a => a.id);
+        task.unblocks = (tasks.get(task.id).history || []).filter(e => e.event === 'unblock');
       }
       return { ...state, agentId: id, readId: view.readId };
     }
