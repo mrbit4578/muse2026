@@ -244,5 +244,8 @@ test('api/team-board.js handler: create_member_key by lead creates/rotates key, 
   assert.equal((await call(created.body.token, { action: 'heartbeat', expectedRevision: 4 })).status, 403);
   assert.equal(JSON.stringify(board).includes(rotated.body.token), false);
 
+  const hbTrim = await call(`${rotated.body.token}\n`, { action: 'heartbeat', expectedRevision: 4 });
+  assert.equal(hbTrim.status, 200);
+
   [process.env.MUSE_TEAM_MRBIT_TOKEN_HASH, process.env.MUSE_TEAM_H_TOKEN_HASH] = prev;
 });
