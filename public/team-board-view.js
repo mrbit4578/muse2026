@@ -27,7 +27,7 @@
           <ul>${(state.blockReasons || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
         </div>`
       : `<div class="team-banner team-banner-live">
-          <strong>🟢 LIVE:</strong> Bảng hợp lệ, dữ liệu còn hạn, chỉ đọc (Read-only).
+          <strong>🟢 LIVE:</strong> Bảng hợp lệ, dữ liệu còn hạn.
         </div>`;
 
     const meta = `<div class="team-meta">

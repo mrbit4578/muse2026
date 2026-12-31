@@ -1,0 +1,106 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { fixture, LEAD, H, SRO } = require('./team-control-fixture.cjs');
+
+process.env.VERCEL = '1'; // use the exported request handler on an ephemeral port
+const handler = require('../server.js');
+const keys = {
+  [LEAD]: process.env.MUSE_TEAM_MRBIT_TOKEN = randomUUID(),
+  [H]: process.env.MUSE_TEAM_H_TOKEN = randomUUID(),
+  [SRO]: process.env.MUSE_TEAM_SRO_TOKEN = randomUUID(),
+};
+
+async function setup(t, prepare = () => {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-actions-'));
+  const file = process.env.MUSE_TEAM_BOARD_PATH = path.join(dir, 'board.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const save = board => fs.writeFileSync(file, JSON.stringify(board));
+  const { board } = fixture();
+  board.freshUntil = Date.now() + 60000;
+  prepare(board);
+  save(board);
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function request(id, body, status = 200) {
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/team/board', {
+      method: body ? 'POST' : 'GET',
+      headers: id ? { Authorization: 'Bearer ' + (keys[id] || 'unknown'), 'Content-Type': 'application/json' } : {},
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(res.status, status, JSON.stringify(data));
+    assert.equal(data.ok, status === 200);
+    return data;
+  }
+  async function view(id) {
+    const { agentId, readId, version } = await request(id);
+    assert.equal(agentId, id);
+    return { agentId, readId, expectedRevision: version };
+  }
+  async function deny(id, body, status, reason) {
+    const before = read();
+    const data = await request(id, body, status);
+    assert.match(data.error, reason);
+    assert.deepEqual(read(), before);
+  }
+  return { file, read, save, request, view, deny };
+}
+
+const create = { action: 'createTask', taskId: 'T-010', title: 'Review tests', scope: ['./tests/'] };
+
+test('Lead creates a scoped ready task, members and invalid scopes are denied', () => {
+  const f = fixture();
+  const add = (id, fields) => f.api.createTask(id, f.ack(id), create.taskId, fields);
+  assert.throws(() => add(H, create), /team_lead/);
+  for (const scope of [[], ['../bad'], ['lib', './Lib']]) {
+    assert.throws(() => add(LEAD, { ...create, scope }), /scope/);
+  }
+  const task = add(LEAD, create);
+  assert.equal(task.status, 'ready');
+  assert.deepEqual(task.scope, ['tests']);
+  assert.throws(() => add(LEAD, create), /duplicate/);
+});
+
+test('Stale, disconnected and sample sources lock writes after a live read', async t => {
+  const f = await setup(t);
+  const body = { ...await f.view(H), ...create };
+  for (const bad of [{ freshUntil: Date.now() }, { connected: false }, { mode: 'sample' }, { sources: ['other'] }]) {
+    const board = f.read();
+    f.save({ ...board, ...bad });
+    await f.deny(H, body, 423, /locked/);
+    f.save(board);
+  }
+  await f.deny(H, body, 409, /current board/);
+});
+
+test('Wrong, unknown, missing and ambiguous identities cannot write', async t => {
+  const f = await setup(t);
+  const body = { ...await f.view(LEAD), ...create };
+  await f.deny(H, body, 403, /Identity/);
+  await f.deny('unknown', body, 403, /identity/);
+  await f.deny(null, body, 401, /token/);
+  await f.deny(LEAD, { ...body, role: 'team_lead' }, 400, /Unexpected/);
+  process.env.MUSE_TEAM_H_TOKEN = keys[LEAD];
+  t.after(() => { process.env.MUSE_TEAM_H_TOKEN = keys[H]; });
+  await f.deny(LEAD, body, 403, /ambiguous/);
+});
+
+test('Missing, mistyped or mismatched expectedRevision and foreign receipts are rejected', async t => {
+  const f = await setup(t);
+  const body = { ...await f.view(LEAD), ...create };
+  for (const expectedRevision of [undefined, '1', 2]) {
+    await f.deny(LEAD, { ...body, expectedRevision }, 409, /revision/);
+  }
+  await f.deny(LEAD, { ...body, readId: (await f.view(H)).readId }, 409, /current board/);
+  await f.deny(LEAD, body, 400, /ACK required/);
+});

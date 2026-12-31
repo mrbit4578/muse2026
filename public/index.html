@@ -821,10 +821,28 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
             <div>
               <h2>🧭 Điều phối đội Muse</h2>
-              <p class="subtitle">Theo dõi trạng thái bảng điều phối từ nguồn duy nhất (chế độ chỉ đọc an toàn).</p>
+              <p class="subtitle">Nhập khóa cá nhân để nhận diện thành viên và thao tác trên bảng.</p>
             </div>
             <button type="button" id="btnRefreshTeamBoard" class="btn-secondary">🔄 Làm mới bảng</button>
           </div>
+          <form id="teamLogin" class="team-row">
+            <label>Khóa thành viên<input type="password" id="teamToken" autocomplete="off" required></label>
+            <button class="btn-secondary">Kết nối</button>
+            <button type="button" id="teamLogout" class="btn-secondary">Ngắt kết nối</button>
+          </form>
+          <p id="teamFeedback" role="status"></p>
+          <fieldset id="teamActions" disabled>
+            <legend id="teamIdentity">Chưa xác thực</legend>
+            <details>
+              <summary>Thêm công việc (trưởng nhóm)</summary>
+              <form data-action="createTask" class="team-row">
+                <label>Mã mới<input type="text" name="taskId" required></label>
+                <label>Tiêu đề<input type="text" name="title" required></label>
+                <label>Scope, mỗi dòng một đường dẫn<textarea name="scope" required></textarea></label>
+                <button class="btn-secondary">Thêm vào bảng</button>
+              </form>
+            </details>
+          </fieldset>
           <div id="teamBoardContainer" style="margin-top:16px;">
             <p>Đang tải dữ liệu bảng điều phối...</p>
           </div>

@@ -248,6 +248,31 @@ function requireIndependent(task, id) {
   }
 }
 
+function requiredText(value, field) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(field + ' required');
+  return value.trim();
+}
+
+function taskScope(scope) {
+  const keys = scopeKeys(scope);
+  if (!keys || new Set(keys).size !== keys.length) throw new Error('invalid or duplicate scope');
+  return scope.map(canonicalScopeEntry);
+}
+
+function createTask(board, taskId, agentId, now, { title, scope }) {
+  if (requireAgent(board, agentId).role !== 'team_lead') throw new Error('team_lead required');
+  if (requiredText(taskId, 'taskId') !== taskId || board.tasks.some(t => t.id === taskId)) {
+    throw new Error('invalid or duplicate taskId');
+  }
+  const task = {
+    id: taskId, title: requiredText(title, 'title'), scope: taskScope(scope),
+    status: 'ready', owner: null, leaseUntil: null,
+    history: [{ event: 'create', by: agentId, at: new Date(now).toISOString() }],
+  };
+  board.tasks.push(task);
+  return task;
+}
+
 function claimTask(board, taskId, agentId, now = Date.now(), leaseMinutes = 120) {
   if (!validLeaseMinutes(leaseMinutes)) throw new Error(`leaseMinutes must be > 0, got ${leaseMinutes}`);
   // A pre-existing scope conflict between two other tasks must not deadlock
@@ -490,12 +515,17 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
         return true;
       }
       if (!s.ack) throw new Error(id + ': board ACK required');
-      if (action !== 'renewLeases' && !s.ack.includes(taskId)) throw new Error('board ACK missing task ' + taskId);
+      if (action !== 'renewLeases' && action !== 'createTask' && !s.ack.includes(taskId)) {
+        throw new Error('board ACK missing task ' + taskId);
+      }
 
       const draft = structuredClone(authority);
       const now = clock();
       let result;
       switch (action) {
+        case 'createTask':
+          result = createTask(draft, taskId, id, now, structuredClone(args));
+          break;
         case 'claimTask':
           for (const member of TEAM) {
             const peer = sessions.get(member);
@@ -544,6 +574,7 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
       const { event, taskIds, ...view } = ack ?? {};
       return execute('ackBoard', h, view, task, { event, taskIds, version: view.version });
     },
+    createTask: (h, view, task, data) => execute('createTask', h, view, task, data),
     claimTask: (h, view, task, minutes) => execute('claimTask', h, view, task, minutes),
     renewLeases: (h, view, minutes) => execute('renewLeases', h, view, null, minutes),
     transition: (h, view, task, status, handoff, minutes) =>

@@ -1,0 +1,119 @@
+'use strict';
+const fs = require('node:fs');
+const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { createBoardControl, validateBoard } = require('./board.cjs');
+
+function reject(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+function credentials() {
+  return new Map([
+    ['muse.mrbit', process.env.MUSE_TEAM_MRBIT_TOKEN],
+    ['muse.h', process.env.MUSE_TEAM_H_TOKEN],
+    ['muse.sro', process.env.MUSE_TEAM_SRO_TOKEN],
+  ].filter(([, token]) => token && !/\s/.test(token)));
+}
+
+function identify(req, keys) {
+  const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || '')?.[1];
+  if (!token) reject(401, 'Team bearer token required');
+  const matches = [...keys].filter(([, value]) =>
+    Buffer.byteLength(value) === Buffer.byteLength(token) && timingSafeEqual(Buffer.from(value), Buffer.from(token)));
+  if (matches.length !== 1) reject(403, 'Unknown or ambiguous team identity');
+  return matches[0][0];
+}
+
+function apply(api, id, view, body) {
+  const { action, taskId } = body;
+  const fields = {
+    createTask: ['taskId', 'title', 'scope'],
+  };
+  if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
+  const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
+  if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
+  switch (action) {
+    case 'createTask':
+      return api.createTask(id, view, taskId, { title: body.title, scope: body.scope });
+    default:
+      reject(400, 'Unknown action');
+  }
+}
+
+// One synchronous controller per publisher file. Receipts stay in this
+// process. A restart loses proofs, never a committed task or its history.
+function createTeamGate() {
+  let current;
+  function bind(file, board, keys) {
+    const sessions = new Map([...keys.keys()].map(agentId => [agentId, { agentId, sessionId: randomUUID() }]));
+    const audit = [];
+    const api = createBoardControl({ authority: board, authenticate: id => sessions.get(id), audit });
+    current = { file, board, keys, api, audit, views: new Map() };
+  }
+
+  function handle(req, file, raw, board, state) {
+    const keys = credentials();
+    const write = req.method === 'POST';
+    const id = write || req.headers.authorization ? identify(req, keys) : null;
+    if (current && (file !== current.file || keys.size !== current.keys.size ||
+        [...keys].some(([agent, token]) => current.keys.get(agent) !== token))) current = null;
+    if (state.blocked || !process.env.MUSE_TEAM_BOARD_PATH) {
+      current = null;
+      if (write) reject(423, 'Board locked: stale, invalid or unavailable source');
+      return state;
+    }
+    if (!current) bind(file, board, keys);
+    const { api, views, audit } = current;
+    if (board.version !== current.board.version) views.clear();
+    for (const key of Object.keys(current.board)) {
+      if (!Object.hasOwn(board, key)) delete current.board[key];
+    }
+    Object.assign(current.board, board);
+    if (!id) return state;
+    if (!write) {
+      const { view } = api.read(id);
+      views.set(id, view);
+      return { ...state, agentId: id, readId: view.readId };
+    }
+    const body = req.body;
+    if (body?.agentId !== id) reject(403, 'Identity does not match locked session');
+    if (body.expectedRevision !== board.version) reject(409, 'Board revision conflict');
+    const view = views.get(id);
+    if (!view || view.readId !== body.readId) reject(409, 'Read the current board first');
+
+    // Exclusive staging file serializes cooperating writers. Compare the
+    // original bytes again before atomically publishing the complete draft.
+    const stage = file + '.lock';
+    let fd;
+    let published = false;
+    try {
+      fd = fs.openSync(stage, 'wx', 0o600);
+      if (fs.readFileSync(file, 'utf8') !== raw) reject(409, 'Board revision conflict');
+      const result = apply(api, id, view, body);
+      const next = current.board;
+      if (next.version !== body.expectedRevision) {
+        fs.writeFileSync(fd, JSON.stringify(next, null, 2) + '\n');
+        if (fs.readFileSync(file, 'utf8') !== raw) reject(409, 'Board revision conflict');
+        const errors = validateBoard(next);
+        if (errors.length) reject(423, errors.join(', '));
+        fs.renameSync(stage, file);
+        published = true;
+        views.clear();
+      }
+      return { ok: true, version: next.version, result };
+    } catch (error) {
+      if (current.board.version !== body.expectedRevision) current = null;
+      if (error.code === 'EEXIST') reject(409, 'Board busy, reload before retrying');
+      throw error;
+    } finally {
+      audit.length = 0;
+      if (fd !== undefined) {
+        fs.closeSync(fd);
+        if (!published) fs.unlinkSync(stage);
+      }
+    }
+  }
+  return { handle, reset() { current = null; } };
+}
+
+module.exports = { createTeamGate };
