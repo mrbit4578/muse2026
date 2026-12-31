@@ -48,6 +48,7 @@
         id: t.id,
         title: t.title || '',
         owner: t.owner || null,
+        scope: Array.isArray(t.scope) ? t.scope : [],
         leaseUntil: t.leaseUntil || null,
         leaseExpired: false,
         ackCoverage: agents.filter((a) => a.ack.acked && a.ack.taskIds.includes(t.id)).map((a) => a.id),
