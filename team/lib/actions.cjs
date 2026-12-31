@@ -36,6 +36,7 @@ function apply(api, id, view, body) {
     unblock: ['taskId', 'reason'],
     block: ['taskId'],
     start: ['taskId'],
+    confirmDone: ['taskId'],
     handoff: ['taskId', 'summary', 'evidence', 'nextStep'],
     brief: ['taskId', 'goal', 'outOfScope', 'acceptance', 'evidence', 'blockerRoute', 'stoppingRule'],
     verdict: ['taskId', 'part', 'verdict', 'evidence'],
@@ -53,6 +54,8 @@ function apply(api, id, view, body) {
       return api.entry(id, view, taskId, action, body);
     case 'start':
       return api.transition(id, view, taskId, 'in_progress');
+    case 'confirmDone':
+      return api.confirmDone(id, view, taskId);
     case 'handoff': {
       const { summary, evidence, nextStep } = body;
       if (![summary, evidence, nextStep].every(value => typeof value === 'string')) reject(400, 'Invalid handoff');
@@ -89,7 +92,9 @@ function createTeamGate() {
   function bind(file, board, keys) {
     const sessions = new Map([...keys.keys()].map(agentId => [agentId, { agentId, sessionId: randomUUID() }]));
     const audit = [];
-    const api = createBoardControl({ authority: board, authenticate: id => sessions.get(id), audit });
+    const api = createBoardControl({
+      authority: board, authenticate: id => sessions.get(id), audit, requireApproval: true,
+    });
     current = { file, board, keys, api, audit, views: new Map(), heartbeats: new Map() };
   }
 

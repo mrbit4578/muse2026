@@ -66,7 +66,7 @@ test('Every screen action rejects stale data, identity substitution and revision
   const f = await setup(t);
   const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
   const actions = [...html.matchAll(/<form data-action="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(actions.sort(), ['ack', 'block', 'brief', 'claim', 'createTask', 'decision', 'handoff',
+  assert.deepEqual(actions.sort(), ['ack', 'block', 'brief', 'claim', 'confirmDone', 'createTask', 'decision', 'handoff',
     'heartbeat', 'issue', 'renewLeases', 'setScope', 'start', 'unblock', 'verdict']);
   const live = f.read();
   for (const action of actions) {
@@ -310,6 +310,26 @@ test('Brief, handoff, issue and decision ledgers and independent verdict survive
   assert.equal(task.entries.at(-1).verdict, 'BLOCK');
   assert.equal(f.read().tasks[2].status, 'review');
   await f.deny(LEAD, { ...await f.ack(LEAD), taskId, ...verdict }, 400, /duplicate verdict/);
+  await f.deny(LEAD, { ...await f.ack(LEAD), taskId, action: 'confirmDone' }, 400, /blocked by review/);
+});
+
+test('Lead confirmation rejects old approval, missing evidence and member confirmation', async t => {
+  const f = await setup(t, board => Object.assign(board.tasks[2], {
+    status: 'review', owner: H, leaseUntil: new Date().toISOString(),
+    handoff: { summary: 'fix', evidence: 'tests', nextStep: 'review' },
+    history: [
+      { event: 'verdict', by: SRO, verdict: 'MERGE', evidence: 'old' },
+      { event: 'review', by: H },
+      { event: 'verdict', by: SRO, verdict: 'MERGE', evidence: ' ' },
+    ],
+  }));
+  const confirm = { taskId: 'trial', action: 'confirmDone' };
+  await f.deny(LEAD, { ...await f.ack(LEAD), ...confirm }, 400, /approval/);
+  await f.request(SRO, { ...await f.ack(SRO), taskId: 'trial', ...verdict, verdict: 'MERGE', evidence: 'tests passed' });
+  await f.deny(SRO, { ...await f.ack(SRO), ...confirm }, 400, /team_lead/);
+  await f.request(LEAD, { ...await f.ack(LEAD), ...confirm });
+  assert.equal(f.read().tasks[2].status, 'done');
+  assert.equal(f.read().tasks[2].confirmedBy, LEAD);
 });
 
 test('Brief and handoff reject unauthorized authors, wrong states and missing evidence', async t => {

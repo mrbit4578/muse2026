@@ -904,9 +904,12 @@
               </form>
               <form data-action="verdict" class="team-row">
                 <label>Phần đánh giá<input type="text" name="part" required></label>
-                <label>Kết luận<select name="verdict"><option>BLOCK</option><option>FOLLOW-UP</option><option>MERGE</option></select></label>
+                <label>Kết luận<select name="verdict"><option>BLOCK</option><option>FOLLOW-UP</option><option value="MERGE">MERGE · Đồng ý</option></select></label>
                 <label>Bằng chứng<textarea name="evidence" required></textarea></label>
                 <button class="btn-secondary">Ghi verdict</button>
+              </form>
+              <form data-action="confirmDone" class="team-row">
+                <button class="btn-secondary">Xác nhận hoàn tất sau phê duyệt (trưởng nhóm)</button>
               </form>
             </details>
           </fieldset>

@@ -285,6 +285,11 @@ function setScope(board, taskId, agentId, now, scope) {
   return task;
 }
 
+function currentVerdicts(history = []) {
+  const start = history.findLastIndex(e => e.event === 'review') + 1;
+  return history.slice(start).filter(e => e.event === 'verdict');
+}
+
 function recordEntry(board, taskId, agentId, now, kind, fields) {
   const task = board.tasks.find(t => t.id === taskId);
   const history = task.history || [];
@@ -305,8 +310,7 @@ function recordEntry(board, taskId, agentId, now, kind, fields) {
       entry.verdict = text('verdict');
       entry.evidence = text('evidence');
       if (!['MERGE', 'BLOCK', 'FOLLOW-UP'].includes(entry.verdict)) throw new Error('invalid verdict');
-      const round = history.slice(history.findLastIndex(e => e.event === 'review') + 1);
-      if (round.some(e => e.event === 'verdict' && e.part === entry.part)) throw new Error('duplicate verdict');
+      if (currentVerdicts(history).some(e => e.part === entry.part)) throw new Error('duplicate verdict');
     } else if (kind === 'issue') {
       entry.issueId = text('issueId');
       entry.severity = text('severity');
@@ -474,7 +478,7 @@ function transition(board, taskId, agentId, status, handoff, now = Date.now(), l
 }
 
 /** Lead-only gate: review -> done. Idempotent for the same lead. */
-function confirmDone(board, taskId, leadId, now) {
+function confirmDone(board, taskId, leadId, now, requireApproval) {
   requireWritableBoard(board, now);
   const agent = requireAgent(board, leadId);
   leadId = canonicalId(agent.id);
@@ -490,6 +494,13 @@ function confirmDone(board, taskId, leadId, now) {
       throw new Error(`handoff.${field} required before done`);
     }
   }
+  if (requireApproval) {
+    const verdicts = currentVerdicts(task.history);
+    if (verdicts.some(e => e.verdict === 'BLOCK')) throw new Error('blocked by review');
+    const approval = verdicts.find(e => e.verdict === 'MERGE' && typeof e.evidence === 'string' && e.evidence.trim());
+    if (!approval) throw new Error('independent approval with evidence required');
+    requireIndependent(task, canonicalId(approval.by));
+  }
   task.status = 'done';
   task.confirmedBy = leadId;
   task.confirmedAt = new Date(now).toISOString();
@@ -501,7 +512,7 @@ function confirmDone(board, taskId, leadId, now) {
 
 // Trusted, synchronous host bindings. Keep the publisher's record, clock,
 // session resolver and audit log private. Callers get only the frozen API.
-function createBoardControl({ authority, authenticate, audit, clock = Date.now, allowLegacyLead = false }) {
+function createBoardControl({ authority, authenticate, audit, clock = Date.now, allowLegacyLead = false, requireApproval = false }) {
   if (!authority || bound.has(authority) || !Array.isArray(audit) ||
       typeof authenticate !== 'function' || typeof clock !== 'function') {
     throw new Error('missing or duplicate board binding');
@@ -620,7 +631,7 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
           result = transition(draft, taskId, id, args.status, structuredClone(args.handoff), now, args.minutes);
           break;
         case 'confirmDone':
-          result = confirmDone(draft, taskId, id, now);
+          result = confirmDone(draft, taskId, id, now, requireApproval);
           break;
         default: throw new Error('unknown action');
       }
