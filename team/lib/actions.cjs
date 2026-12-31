@@ -28,11 +28,14 @@ function apply(api, id, view, body) {
   const { action, taskId } = body;
   const fields = {
     createTask: ['taskId', 'title', 'scope'],
+    ack: ['event', 'taskIds'],
   };
   if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
+    case 'ack':
+      return api.ackBoard(id, { ...view, event: body.event, taskIds: body.taskIds });
     case 'createTask':
       return api.createTask(id, view, taskId, { title: body.title, scope: body.scope });
     default:
@@ -71,8 +74,14 @@ function createTeamGate() {
     Object.assign(current.board, board);
     if (!id) return state;
     if (!write) {
-      const { view } = api.read(id);
+      const { view, acks } = api.read(id);
       views.set(id, view);
+      for (const agent of state.agents) {
+        agent.ack = acks[agent.id] || { acked: false, taskIds: [] };
+      }
+      for (const task of Object.values(state.tasksByStatus).flat()) {
+        task.ackCoverage = state.agents.filter(a => a.ack.taskIds.includes(task.id)).map(a => a.id);
+      }
       return { ...state, agentId: id, readId: view.readId };
     }
     const body = req.body;

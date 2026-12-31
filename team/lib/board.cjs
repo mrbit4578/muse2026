@@ -500,7 +500,13 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
         sessions.set(id, { handle, view, expires: authority.freshUntil });
         const board = structuredClone(authority);
         for (const a of board.agents) delete a.boardAck; // persisted ACKs cannot prove this session
-        return { view: { ...view }, board };
+        const acks = {};
+        for (const [agentId, peer] of sessions) {
+          if (peer.ack && matches(peer, principal(peer.handle), version)) {
+            acks[agentId] = { acked: true, version, taskIds: [...peer.ack] };
+          }
+        }
+        return { view: { ...view }, board, acks };
       }
       const s = sessions.get(id);
       const valid = matches(s, auth, version);

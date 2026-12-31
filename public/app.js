@@ -182,6 +182,11 @@ async function loadTeamBoard(action, fields = {}) {
   try {
     if (action) {
       const { agentId, readId, version } = teamState;
+      const tasks = Object.values(teamState.tasksByStatus).flat();
+      if (action === 'ack') {
+        fields.event = 'board_ack';
+        fields.taskIds = tasks.map(task => task.id);
+      }
       const res = await fetch('/api/team/board', {
         method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...fields, action, agentId, readId, expectedRevision: version }),
@@ -197,6 +202,14 @@ async function loadTeamBoard(action, fields = {}) {
         throw new Error(data.error);
       }
       feedback.textContent = 'Đã ghi nhận ' + action + ' · v' + data.version;
+      if (action === 'ack') {
+        const member = teamState.agents.find(agent => agent.id === agentId);
+        member.ack = { acked: true, version, taskIds: fields.taskIds };
+        for (const task of tasks) {
+          if (!task.ackCoverage.includes(agentId)) task.ackCoverage.push(agentId);
+        }
+        container.innerHTML = renderTeamBoardHtml(teamState);
+      }
       if (data.version === version) return;
     }
     const res = await fetch('/api/team/board', { headers, cache: 'no-store' });

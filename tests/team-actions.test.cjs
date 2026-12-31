@@ -53,7 +53,12 @@ async function setup(t, prepare = () => {}) {
     assert.match(data.error, reason);
     assert.deepEqual(read(), before);
   }
-  return { file, read, save, request, view, deny };
+  async function ack(id) {
+    const proof = await view(id);
+    await request(id, { ...proof, action: 'ack', event: 'board_ack', taskIds: read().tasks.map(t => t.id) });
+    return proof;
+  }
+  return { file, read, save, request, view, deny, ack };
 }
 
 const create = { action: 'createTask', taskId: 'T-010', title: 'Review tests', scope: ['./tests/'] };
@@ -103,4 +108,28 @@ test('Missing, mistyped or mismatched expectedRevision and foreign receipts are 
   }
   await f.deny(LEAD, { ...body, readId: (await f.view(H)).readId }, 409, /current board/);
   await f.deny(LEAD, body, 400, /ACK required/);
+});
+
+test('ACK rejects heartbeat, unseen IDs and incomplete Sro coverage', async t => {
+  const f = await setup(t);
+  const body = { ...await f.view(SRO), action: 'ack', event: 'board_ack', taskIds: ['T-003', 'T-005'] };
+  await f.deny(SRO, { ...body, event: 'heartbeat' }, 400, /board ACK/);
+  await f.deny(SRO, { ...body, taskIds: ['missing'] }, 400, /invalid board ACK/);
+  await f.deny(SRO, { ...body, taskIds: ['T-003'] }, 400, /T-005/);
+  await f.request(SRO, body);
+  const state = await f.request(H);
+  assert.deepEqual(state.agents.find(a => a.id === SRO).ack.taskIds, body.taskIds);
+});
+
+test('ACK enables lead task entry once, concurrent and replayed writes conflict', async t => {
+  const f = await setup(t);
+  await f.deny(H, { ...await f.ack(H), ...create }, 400, /team_lead/);
+  const body = { ...await f.ack(LEAD), ...create };
+  fs.writeFileSync(f.file + '.lock', 'publisher');
+  await f.deny(LEAD, body, 409, /busy/);
+  fs.unlinkSync(f.file + '.lock');
+  const result = await f.request(LEAD, body);
+  assert.equal(result.version, 2);
+  assert.equal(f.read().tasks.at(-1).id, create.taskId);
+  await f.deny(LEAD, body, 409, /revision/);
 });
