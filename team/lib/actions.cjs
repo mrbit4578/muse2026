@@ -42,7 +42,7 @@ function apply(api, id, view, body) {
     issue: ['taskId', 'issueId', 'severity', 'status', 'owner', 'evidence'],
     decision: ['taskId', 'decision', 'source', 'impact'],
   };
-  if (!Object.hasOwn(fields, action)) reject(400, 'Unknown action');
+  if (typeof action !== 'string' || !Object.hasOwn(fields, action)) reject(400, 'Unknown action');
   const allowed = ['action', 'agentId', 'expectedRevision', 'readId', ...fields[action]];
   if (Object.keys(body).some(key => !allowed.includes(key))) reject(400, 'Unexpected action field');
   switch (action) {
@@ -96,14 +96,14 @@ function createTeamGate() {
   function handle(req, file, raw, board, state) {
     const keys = credentials();
     const write = req.method === 'POST';
-    const id = write || req.headers.authorization ? identify(req, keys) : null;
     if (current && (file !== current.file || keys.size !== current.keys.size ||
         [...keys].some(([agent, token]) => current.keys.get(agent) !== token))) current = null;
-    if (state.blocked || !process.env.MUSE_TEAM_BOARD_PATH) {
+    if (state.blocked) {
       current = null;
       if (write) reject(423, 'Board locked: stale, invalid or unavailable source');
       return state;
     }
+    const id = write || req.headers.authorization ? identify(req, keys) : null;
     if (!current) bind(file, board, keys);
     const { api, views, audit, heartbeats } = current;
     if (board.version !== current.board.version) views.clear();
@@ -111,10 +111,11 @@ function createTeamGate() {
       if (!Object.hasOwn(board, key)) delete current.board[key];
     }
     Object.assign(current.board, board);
-    if (!id) return state;
     if (!write) {
-      const { view, acks } = api.read(id);
-      views.set(id, view);
+      // Stored ACK fields are display metadata only. On a live read show
+      // just authenticated receipts from this controller.
+      const { view, acks } = id ? api.read(id) : { acks: {} };
+      if (id) views.set(id, view);
       for (const agent of state.agents) {
         agent.ack = acks[agent.id] || { acked: false, taskIds: [] };
         const beat = heartbeats.get(agent.id);
@@ -123,13 +124,14 @@ function createTeamGate() {
       const tasks = new Map(board.tasks.map(task => [task.id, task]));
       for (const task of Object.values(state.tasksByStatus).flat()) {
         task.ackCoverage = state.agents.filter(a => a.ack.taskIds.includes(task.id)).map(a => a.id);
+        if (!id) continue;
         const source = tasks.get(task.id);
         const history = source.history || [];
         task.unblocks = history.filter(e => e.event === 'unblock');
         task.entries = history.filter(e => ['brief', 'verdict', 'issue', 'decision'].includes(e.event));
         if (source.status === 'review') task.handoff = source.handoff;
       }
-      return { ...state, agentId: id, readId: view.readId };
+      return id ? { ...state, agentId: id, readId: view.readId } : state;
     }
     const body = req.body;
     if (body?.agentId !== id) reject(403, 'Identity does not match locked session');

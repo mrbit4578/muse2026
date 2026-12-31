@@ -9,6 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { fixture, LEAD, H, SRO } = require('./team-control-fixture.cjs');
 
 process.env.VERCEL = '1'; // use the exported request handler on an ephemeral port
+process.env.DATA_DIR = path.join(os.tmpdir(), randomUUID());
 const handler = require('../server.js');
 const keys = {
   [LEAD]: process.env.MUSE_TEAM_MRBIT_TOKEN = randomUUID(),
@@ -60,6 +61,67 @@ async function setup(t, prepare = () => {}) {
   }
   return { file, read, save, request, view, deny, ack };
 }
+
+test('Every screen action rejects stale data, identity substitution and revision conflicts', async t => {
+  const f = await setup(t);
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const actions = [...html.matchAll(/<form data-action="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(actions.sort(), ['ack', 'block', 'brief', 'claim', 'createTask', 'decision', 'handoff',
+    'heartbeat', 'issue', 'renewLeases', 'setScope', 'start', 'unblock', 'verdict']);
+  const live = f.read();
+  for (const action of actions) {
+    const body = { ...await f.view(H), action };
+    await f.deny(SRO, body, 403, /Identity/);
+    await f.deny(H, { ...body, expectedRevision: 0 }, 409, /revision/);
+    f.save({ ...live, freshUntil: Date.now() });
+    await f.deny(H, body, 423, /locked/);
+    f.save(live);
+  }
+});
+
+test('Same-revision replacement and rotated credentials invalidate acknowledged writes', async t => {
+  const f = await setup(t);
+  const body = { ...await f.ack(LEAD), ...create };
+  const changed = f.read();
+  changed.tasks[2].title = 'Replaced';
+  f.save(changed);
+  await f.deny(LEAD, body, 409, /revision/);
+  process.env.MUSE_TEAM_H_TOKEN = randomUUID();
+  t.after(() => { process.env.MUSE_TEAM_H_TOKEN = keys[H]; });
+  await f.deny(LEAD, body, 409, /current board/);
+});
+
+test('Screen sends locked agent and expectedRevision, surfaces 409 and stops retries', async () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
+  const block = src.slice(src.indexOf('let teamToken'), src.indexOf('function initAuthModeToggles()'));
+  const elements = new Map();
+  function getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { dataset: {}, replaceChildren() {} });
+    return elements.get(id);
+  }
+  const writes = [];
+  const context = vm.createContext({
+    document: { getElementById, addEventListener() {} },
+    renderTeamBoardHtml: () => 'board',
+    fetch: async (url, options) => {
+      assert.equal(url, '/api/team/board');
+      if (options.method !== 'POST') return { json: () => ({
+        agentId: H, version: 7, readId: 'receipt', tasksByStatus: {}, blocked: false,
+      }) };
+      writes.push(JSON.parse(options.body));
+      return { status: 409, ok: false, json: () => ({ error: 'conflict' }) };
+    },
+  });
+  vm.runInContext(block, context);
+  await context.loadTeamBoard();
+  assert.equal(getElementById('teamActions').disabled, false);
+  await context.loadTeamBoard('unblock', { taskId: 'trial', reason: 'fixed' });
+  assert.deepEqual(writes, [{ action: 'unblock', taskId: 'trial', reason: 'fixed',
+    agentId: H, expectedRevision: 7, readId: 'receipt' }]);
+  assert.match(getElementById('teamFeedback').textContent, /Xung đột/);
+  assert.equal(getElementById('teamActions').disabled, true);
+});
 
 const create = { action: 'createTask', taskId: 'T-010', title: 'Review tests', scope: ['./tests/'] };
 

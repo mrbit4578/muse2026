@@ -159,7 +159,8 @@ module.exports = function teamBoardHandler(req, res) {
     res.end(JSON.stringify(state));
   } catch (err) {
     const storage = Boolean(err.code && !err.status);
-    res.statusCode = err.status || (storage ? 503 : 400);
+    const conflict = /board revision mismatch|stale board view|stale write/.test(err.message);
+    res.statusCode = err.status || (storage ? 503 : conflict ? 409 : 400);
     res.end(JSON.stringify({ ok: false, error: storage ? 'Board storage unavailable' : err.message }));
   }
 };
