@@ -242,22 +242,25 @@ async function submitTeamAction(action) {
 }
 
 async function unblockTeamTask(taskId) {
-  const actorEl = document.getElementById('teamUnblockActor');
+  const panel = document.querySelector('.team-action-panel');
+  const sel = document.getElementById('teamActorSelect');
   const reasonEl = document.getElementById(`teamUnblockReason-${taskId}`);
-  const actorId = actorEl ? actorEl.value : 'muse.mrbit';
+  const actorId = lockedTeamIdentity || (sel ? sel.value : '');
+  const expectedRevision = panel ? Number(panel.getAttribute('data-expected-revision')) : undefined;
   const reason = reasonEl ? reasonEl.value.trim() : '';
   if (!reason) {
     alert('Vui lòng nhập lý do gỡ vướng.');
     return;
   }
-  const res = await fetch('/api/team/unblock', {
+  const res = await fetch('/api/team/board/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ taskId, actorId, reason }),
+    body: JSON.stringify({ action: 'unblock', taskId, actorId, expectedRevision, reason }),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
     alert(`Không thể gỡ vướng: ${data.error || res.status}`);
+    if (res.status === 409) await loadTeamBoard();
     return;
   }
   await loadTeamBoard();

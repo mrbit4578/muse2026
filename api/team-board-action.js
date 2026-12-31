@@ -25,6 +25,10 @@ function defaultSaveBoard(boardPath, board) {
   fs.renameSync(tmp, boardPath);
 }
 
+/**
+ * NOTE: actorId is currently client-supplied (client-side identity lock is UX only).
+ * Real server-side authentication of identity is a remaining blocker.
+ */
 function checkWritable(board, now) {
   if (!board || !Array.isArray(board.agents) || !Array.isArray(board.tasks)) {
     throw new Error('board must have agents[] and tasks[]');
@@ -32,7 +36,7 @@ function checkWritable(board, now) {
   if (!Array.isArray(board.sources) || board.sources.length !== 1 || board.sources[0] !== 'team/board.json' || Object.hasOwn(board, 'source')) {
     throw new Error('exactly one board source required: team/board.json');
   }
-  if (!Number.isFinite(board.freshUntil) || board.freshUntil <= now || board.stale || board.sample || board.connected === false) {
+  if (board.mode !== 'live' || board.connected !== true || !Number.isFinite(board.freshUntil) || board.freshUntil <= now || board.stale || board.sample) {
     throw new Error('stale or unavailable board: writes locked');
   }
 }
@@ -57,7 +61,10 @@ function handleBoardAction(body, options = {}) {
     return { status: 404, body: { ok: false, error: `Cannot load board: ${err.message}` } };
   }
 
-  if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== board.version) {
+  if (expectedRevision === undefined || expectedRevision === null || !Number.isSafeInteger(Number(expectedRevision))) {
+    return { status: 400, body: { ok: false, error: 'expectedRevision (integer) is required' } };
+  }
+  if (Number(expectedRevision) !== board.version) {
     return {
       status: 409,
       body: { ok: false, error: `Revision mismatch: expected ${expectedRevision}, current is ${board.version}` },
@@ -97,6 +104,12 @@ function handleBoardAction(body, options = {}) {
     } else if (action === 'claim') {
       const task = board.tasks.find((t) => t && t.id === body.taskId);
       if (!task) throw new Error(`unknown task: ${body.taskId}`);
+      if (!agent.boardAck || agent.boardAck.event !== 'board_ack' || agent.boardAck.version !== board.version || !Array.isArray(agent.boardAck.taskIds) || !agent.boardAck.taskIds.includes(task.id)) {
+        throw new Error(`${actor}: board ACK covering ${task.id} at revision ${board.version} required`);
+      }
+      if (!board.heartbeats || !board.heartbeats[actor]) {
+        throw new Error(`${actor}: live heartbeat required before claim`);
+      }
       if (task.status !== 'ready' && !(leaseExpired(task, now) && ['claimed', 'in_progress'].includes(task.status))) {
         throw new Error(`task ${task.id} in status ${task.status} cannot be claimed`);
       }
@@ -118,6 +131,12 @@ function handleBoardAction(body, options = {}) {
     } else if (action === 'block') {
       const task = board.tasks.find((t) => t && t.id === body.taskId);
       if (!task) throw new Error(`unknown task: ${body.taskId}`);
+      if (!['claimed', 'in_progress', 'review'].includes(task.status)) {
+        throw new Error(`task ${task.id} in status ${task.status} cannot be blocked`);
+      }
+      if (agent.role !== 'team_lead' && canonicalId(task.owner) !== actor) {
+        return { status: 403, body: { ok: false, error: `permission denied: ${actor} is neither team_lead nor owner of ${task.id}` } };
+      }
       if (!body.reason || !String(body.reason).trim()) throw new Error('block requires non-empty reason');
       const prev = task.status;
       task.status = 'blocked';
@@ -146,6 +165,12 @@ function handleBoardAction(body, options = {}) {
       if (agent.role !== 'team_lead') return { status: 403, body: { ok: false, error: 'only team_lead can confirm_done' } };
       if (canonicalId(task.owner) === actor) throw new Error('lead cannot self-confirm own task');
       if (task.status !== 'review') throw new Error(`task ${task.id} must be in review`);
+      const verdicts = Array.isArray(task.verdicts) ? task.verdicts : [];
+      const hasApprove = verdicts.some((v) => v && v.verdict === 'approve' && String(v.evidence || '').trim() && canonicalId(v.by) !== canonicalId(task.owner));
+      const hasBlocker = verdicts.some((v) => v && (v.verdict === 'block' || v.verdict === 'request_changes'));
+      if (!hasApprove || hasBlocker) {
+        throw new Error('confirm_done requires at least one non-owner approve verdict with evidence and no unresolved block/request_changes');
+      }
       task.status = 'done';
       task.confirmedBy = actor;
       task.confirmedAt = new Date(now).toISOString();
@@ -155,7 +180,9 @@ function handleBoardAction(body, options = {}) {
       return { status: 400, body: { ok: false, error: `unknown action: ${action}` } };
     }
 
-    board.version = (board.version || 1) + 1;
+    if (action !== 'ack' && action !== 'heartbeat') {
+      board.version = (board.version || 1) + 1;
+    }
     saveBoard(board);
     return { status: 200, body: { ok: true, version: board.version, result, ledgerTail: (board.ledger || []).slice(-10) } };
   } catch (err) {
