@@ -1,7 +1,14 @@
 {
+  "sources": [
+    "team/board.json"
+  ],
+  "mode": "live",
+  "connected": true,
+  "version": 2,
+  "freshUntil": 1798775054227,
   "agents": [
     {
-      "id": "mese.mrbit",
+      "id": "muse.mrbit",
       "role": "team_lead"
     },
     {
@@ -13,57 +20,67 @@
       "role": "member"
     }
   ],
-  "revision": 0,
   "tasks": [
     {
-      "acceptance": [
-        "Tên/repo thật do hay hoặc mese.mrbit xác nhận",
-        "CI team-ci xanh"
-      ],
-      "history": [],
       "id": "T-001",
-      "leaseUntil": null,
-      "owner": null,
-      "project": "project-1",
-      "scope": [
-        "team/registry.json"
-      ],
+      "title": "Rà soát tài liệu onboarding",
       "status": "backlog",
-      "title": "Điền tên + repo 3 dự án lớn vào registry"
-    },
-    {
-      "acceptance": [
-        "3 Muse cùng thấy board",
-        "Handoff đủ summary+evidence+nextStep",
-        "Lead confirmDone"
-      ],
-      "history": [],
-      "id": "T-002",
-      "leaseUntil": null,
       "owner": null,
       "project": "project-1",
       "scope": [
-        "team/board.json"
+        "team/ONBOARDING.md"
       ],
-      "status": "ready",
-      "title": "Kết nối Muse Network mese.mrbit / Muse.H / Muse.Sro, chạy task thử claim->review->done"
+      "acceptance": [
+        "Checklist đủ mục"
+      ],
+      "history": []
     },
     {
-      "acceptance": [
-        "PR chạm team/** không merge khi team-ci đỏ",
-        "Ảnh chụp setting hoặc API evidence"
+      "id": "T-002",
+      "title": "Kiểm tra cấu hình router",
+      "status": "ready",
+      "owner": null,
+      "project": "project-1",
+      "scope": [
+        "api/"
       ],
-      "history": [],
+      "acceptance": [
+        "Router pass"
+      ],
+      "history": []
+    },
+    {
       "id": "T-003",
-      "leaseUntil": null,
+      "title": "Bật branch protection main: require team-ci + Code Owners review",
+      "status": "ready",
       "owner": null,
       "project": "project-1",
       "scope": [
         ".github/CODEOWNERS"
       ],
-      "status": "backlog",
-      "title": "Bật branch protection main: require team-ci + Code Owners review"
+      "acceptance": [
+        "PR chạm team/** không merge khi team-ci đỏ"
+      ],
+      "history": []
+    },
+    {
+      "id": "T-005",
+      "title": "Phiên điều phối đầu tiên: Sro claim -> review -> H verdict -> Lead done",
+      "status": "ready",
+      "owner": null,
+      "reviewer": "muse.h",
+      "project": "project-1",
+      "scope": [
+        "team/"
+      ],
+      "acceptance": [
+        "3 Muses ACK T-003/T-005",
+        "Sro claim T-005",
+        "H verdict với evidence",
+        "Lead confirm done"
+      ],
+      "evidenceRequired": "npm test + live screenshot",
+      "history": []
     }
-  ],
-  "version": 1
+  ]
 }
