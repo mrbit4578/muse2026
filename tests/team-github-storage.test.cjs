@@ -207,7 +207,7 @@ test('api/team-board.js handler: create_member_key by lead creates/rotates key, 
   const now = Date.now();
   let board = {
     sources: ['team/board.json'], mode: 'live', connected: true, version: 1, freshUntil: now + 60_000,
-    agents: [{ id: 'muse.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }],
+    agents: [{ id: 'muse.mrbit', role: 'team_lead' }, { id: 'muse.h', role: 'member' }, { id: 'muse.sro', role: 'member' }],
     tasks: [],
   };
   let hashes = {};
