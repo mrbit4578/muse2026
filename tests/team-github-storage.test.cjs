@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
+const teamBoardHandler = require('../api/team-board.js');
 
 test('GitHub store: missing token throws 503 DURABLE_STORAGE_NOT_CONFIGURED', () => {
   assert.throws(
@@ -50,4 +51,45 @@ test('Hashed token verification: sha256 timingSafeEqual pattern', () => {
   const expectedHash = crypto.createHash('sha256').update(secret).digest('hex');
   const gotHash = crypto.createHash('sha256').update(secret).digest('hex');
   assert.equal(crypto.timingSafeEqual(Buffer.from(expectedHash), Buffer.from(gotHash)), true);
+});
+
+test('api/team-board.js handler: POST without TEAM_BOARD_GITHUB_TOKEN returns 503 DURABLE_STORAGE_NOT_CONFIGURED; GET/POST with fake GitHub store persists', async () => {
+  const prevToken = process.env.TEAM_BOARD_GITHUB_TOKEN;
+  const prevPath = process.env.MUSE_TEAM_BOARD_PATH;
+  delete process.env.TEAM_BOARD_GITHUB_TOKEN;
+  delete process.env.MUSE_TEAM_BOARD_PATH;
+
+  function mockRes() {
+    const r = { statusCode: 200, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(s) { this.body = s; } };
+    return r;
+  }
+
+  const r503 = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: {} }, r503);
+  assert.equal(r503.statusCode, 503);
+  assert.equal(JSON.parse(r503.body).code, 'DURABLE_STORAGE_NOT_CONFIGURED');
+
+  let stored = { sha: 'sha-1', content: Buffer.from(JSON.stringify({ version: 2, tasks: [] }), 'utf8').toString('base64') };
+  const fakeFetch = async (url, init = {}) => {
+    if (!init.method || init.method === 'GET') return { ok: true, status: 200, json: async () => stored };
+    const body = JSON.parse(init.body);
+    if (body.sha !== stored.sha) return { ok: false, status: 409, json: async () => ({}) };
+    stored = { sha: 'sha-2', content: body.content };
+    return { ok: true, status: 200, json: async () => ({ content: { sha: 'sha-2' } }) };
+  };
+  const store = createGitHubBoardStore({ token: 'pat-1', fetchImpl: fakeFetch });
+
+  const rGet = mockRes();
+  await teamBoardHandler({ method: 'GET', headers: {} }, rGet, { githubStore: store });
+  assert.equal(rGet.statusCode, 200);
+  assert.equal(JSON.parse(rGet.body).storageSha, 'sha-1');
+
+  const rPost = mockRes();
+  await teamBoardHandler({ method: 'POST', headers: {}, body: { action: 'ack', taskId: 'T-005' } }, rPost, { githubStore: store });
+  assert.equal(rPost.statusCode, 200);
+  assert.equal(JSON.parse(rPost.body).version, 3);
+  assert.equal(JSON.parse(rPost.body).storageSha, 'sha-2');
+
+  if (prevToken !== undefined) process.env.TEAM_BOARD_GITHUB_TOKEN = prevToken;
+  if (prevPath !== undefined) process.env.MUSE_TEAM_BOARD_PATH = prevPath;
 });

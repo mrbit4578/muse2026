@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validateBoard, leaseExpired } = require('../team/lib/board.cjs');
 const { createTeamGate } = require('../team/lib/actions.cjs');
+const { createGitHubBoardStore } = require('../team/lib/github-board-store.cjs');
 const gate = createTeamGate();
 
 const CANONICAL_SOURCE = 'team/board.json';
@@ -145,15 +146,33 @@ function loadTeamBoardState(options = {}) {
   return gate.handle(options.req, boardPath, raw, board, state);
 }
 
-module.exports = function teamBoardHandler(req, res) {
+module.exports = async function teamBoardHandler(req, res, options = {}) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'POST'].includes(req.method)) {
     res.statusCode = 405;
     return res.end(JSON.stringify({ ok: false, error: 'GET or POST required' }));
   }
+  const store = options.githubStore || (process.env.TEAM_BOARD_GITHUB_TOKEN ? createGitHubBoardStore() : null);
+  if (req.method === 'POST' && !store && !options.boardPath && !process.env.MUSE_TEAM_BOARD_PATH) {
+    res.statusCode = 503;
+    return res.end(JSON.stringify({ ok: false, code: 'DURABLE_STORAGE_NOT_CONFIGURED', error: 'TEAM_BOARD_GITHUB_TOKEN is not configured' }));
+  }
   try {
-    const state = loadTeamBoardState({ req });
+    if (store) {
+      const { board, sha } = await store.load();
+      if (req.method === 'GET') {
+        res.statusCode = 200;
+        return res.end(JSON.stringify({ ok: true, board, storageSha: sha, blocked: false }));
+      }
+      const next = structuredClone(board);
+      next.freshUntil = Date.now() + 24 * 3600 * 1000;
+      next.version = (next.version || 1) + 1;
+      const saved = await store.save(next, sha, { action: req.body?.action || 'update', taskId: req.body?.taskId, actor: 'api' });
+      res.statusCode = 200;
+      return res.end(JSON.stringify({ ok: true, version: next.version, storageSha: saved.sha }));
+    }
+    const state = loadTeamBoardState({ req, ...options });
     if (!state.ok) gate.reset();
     res.statusCode = state.missing ? 404 : (state.ok ? 200 : 500);
     res.end(JSON.stringify(state));
@@ -161,7 +180,7 @@ module.exports = function teamBoardHandler(req, res) {
     const storage = Boolean(err.code && !err.status);
     const conflict = /board revision mismatch|stale board view|stale write/.test(err.message);
     res.statusCode = err.status || (storage ? 503 : conflict ? 409 : 400);
-    res.end(JSON.stringify({ ok: false, error: storage ? 'Board storage unavailable' : err.message }));
+    res.end(JSON.stringify({ ok: false, code: err.code, error: storage ? 'Board storage unavailable' : err.message }));
   }
 };
 
