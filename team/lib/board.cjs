@@ -132,7 +132,7 @@ function controlErrors(board, now) {
     if (a.role === 'team_lead') leads += 1;
   }
   if (leads !== 1) errors.push(`exactly one team_lead required, got ${leads}`);
-  if (agentIds.size !== TEAM.length) errors.push('incomplete registry');
+  if (TEAM.some((id) => !agentIds.has(id))) errors.push('incomplete registry');
   const tasks = new Set();
   for (const t of board.tasks) {
     if (typeof t?.id !== 'string' || !t.id.trim()) { errors.push('task missing id'); continue; }
