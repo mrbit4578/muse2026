@@ -113,7 +113,7 @@ function controlErrors(board, now) {
   if (!Number.isFinite(board.freshUntil) || board.freshUntil <= now
     || board.mode !== 'live' || board.connected !== true || board.stale || board.sample
     || Object.keys(board).some(k => !['sources', 'version', 'freshUntil', 'mode', 'connected',
-      'stale', 'sample', 'agents', 'tasks'].includes(k))) {
+      'stale', 'sample', 'agents', 'tasks', 'ledger', 'heartbeats', 'snapshots'].includes(k))) {
     errors.push('stale or unavailable board: writes locked');
   }
   const agentIds = new Set();

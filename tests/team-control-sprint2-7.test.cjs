@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { handleBoardAction } = require('../api/team-board-action.js');
 const { renderTeamBoardHtml } = require('../public/team-board-view.js');
 
-const NOW = Date.parse('2026-12-31T00:00:00Z');
+const NOW = Date.now();
 
 function makeBoard(overrides = {}) {
   return {
