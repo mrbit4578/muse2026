@@ -62,13 +62,22 @@
               <span>Lease: ${t.leaseUntil ? esc(t.leaseUntil) + (t.leaseExpired ? ' (Hết hạn)' : '') : 'N/A'}</span>
               <span>ACK: ${t.ackCoverage.length ? esc(t.ackCoverage.join(', ')) : 'Chưa có'}</span>
             </div>
+            ${status === 'blocked' ? `<div class="team-unblock-row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+              <input type="text" id="teamUnblockReason-${esc(t.id)}" placeholder="Lý do gỡ vướng..." ${state.blocked ? 'disabled' : ''} />
+              <button type="button" class="btn-secondary" onclick="unblockTeamTask('${esc(t.id)}')" ${state.blocked ? 'disabled' : ''}>🔓 Gỡ vướng</button>
+            </div>` : ''}
           </li>`).join('')}
         </ul>
       </div>`).join('');
 
+    const ledgerHtml = Array.isArray(state.ledgerTail) && state.ledgerTail.length
+      ? `<ul class="team-ledger-list">${state.ledgerTail.map((e) => `<li>#${esc(e.seq)} [v${esc(e.revision)}] <code>${esc(e.actor)}</code> <strong>${esc(e.action)}</strong> ${esc(e.taskId || '')} ${e.note ? `— ${esc(e.note)}` : ''}</li>`).join('')}</ul>`
+      : '<p class="team-empty">Chưa có nhật ký ledger.</p>';
+
     return `${banner}${meta}
       <div class="team-section"><h3>Thành viên đội Muse</h3>${membersHtml}</div>
-      <div class="team-section"><h3>Công việc theo trạng thái</h3>${groups || '<p class="team-empty">Chưa có công việc nào.</p>'}</div>`;
+      <div class="team-section"><h3>Công việc theo trạng thái</h3>${groups || '<p class="team-empty">Chưa có công việc nào.</p>'}</div>
+      <div class="team-section"><h3>Nhật ký Ledger gần nhất</h3>${ledgerHtml}</div>`;
   }
 
   return { renderTeamBoardHtml };

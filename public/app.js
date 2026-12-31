@@ -18,7 +18,7 @@ function routerOrigin() {
 // All same-origin API calls in the dashboard go through the configured router.
 const nativeFetch = window.fetch.bind(window);
 window.fetch = function (input, init) {
-  if (typeof input === 'string' && input.startsWith('/api/') && !/^\/api\/team\/board(?:\?|$)/.test(input)) {
+  if (typeof input === 'string' && input.startsWith('/api/') && !/^\/api\/team\/(?:board|unblock)(?:\?|$)/.test(input)) {
     input = apiUrl(input);
   }
   return nativeFetch(input, init);
@@ -181,6 +181,28 @@ document.addEventListener('DOMContentLoaded', () => {
   const btn = document.getElementById('btnRefreshTeamBoard');
   if (btn) btn.addEventListener('click', loadTeamBoard);
 });
+
+async function unblockTeamTask(taskId) {
+  const actorEl = document.getElementById('teamUnblockActor');
+  const reasonEl = document.getElementById(`teamUnblockReason-${taskId}`);
+  const actorId = actorEl ? actorEl.value : 'muse.mrbit';
+  const reason = reasonEl ? reasonEl.value.trim() : '';
+  if (!reason) {
+    alert('Vui lòng nhập lý do gỡ vướng.');
+    return;
+  }
+  const res = await fetch('/api/team/unblock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ taskId, actorId, reason }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    alert(`Không thể gỡ vướng: ${data.error || res.status}`);
+    return;
+  }
+  await loadTeamBoard();
+}
 
 function initAuthModeToggles() {
   const btnCreds = document.getElementById('btnModeCreds');

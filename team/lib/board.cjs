@@ -552,6 +552,134 @@ function createBoardControl({ authority, authenticate, audit, clock = Date.now, 
   });
 }
 
+const ROLE_PERMISSIONS = {
+  team_lead: new Set(['brief', 'claim', 'transition', 'verdict', 'confirm_done', 'unblock', 'rollback']),
+  member: new Set(['claim', 'transition', 'verdict']),
+  reviewer: new Set(['verdict']),
+};
+
+function requirePermission(agent, action) {
+  const perms = ROLE_PERMISSIONS[agent?.role];
+  if (!perms || !perms.has(action)) {
+    throw new Error(`permission denied: ${agent?.id || 'unknown'} (${agent?.role || 'none'}) cannot ${action}`);
+  }
+}
+
+function appendLedger(board, { actor, action, taskId = null, from = null, to = null, note = null, now = Date.now() }) {
+  if (!Array.isArray(board.ledger)) board.ledger = [];
+  const seq = board.ledger.length + 1;
+  const entry = Object.freeze({
+    seq,
+    revision: board.version ?? 1,
+    at: new Date(now).toISOString(),
+    actor: canonicalId(actor) || String(actor || ''),
+    action,
+    taskId,
+    from,
+    to,
+    note,
+  });
+  board.ledger.push(entry);
+  return entry;
+}
+
+function createTaskBrief(board, actorId, brief, now = Date.now()) {
+  requireWritableBoard(board, now);
+  const agent = requireAgent(board, actorId);
+  const actor = canonicalId(agent.id);
+  requirePermission(agent, 'brief');
+  if (!brief || typeof brief !== 'object') throw new Error('brief must be an object');
+  if (!brief.id || typeof brief.id !== 'string' || !brief.id.trim()) throw new Error('brief.id required');
+  if (!brief.goal || typeof brief.goal !== 'string' || !brief.goal.trim()) throw new Error('brief.goal required');
+  if (!Array.isArray(brief.scope) || brief.scope.length === 0 || brief.scope.some((s) => !canonicalScopeEntry(s))) {
+    throw new Error('brief.scope must be a non-empty list of valid paths');
+  }
+  if (!Array.isArray(brief.acceptance) || brief.acceptance.length === 0) {
+    throw new Error('brief.acceptance must be a non-empty array');
+  }
+  if (!brief.evidenceRequired || typeof brief.evidenceRequired !== 'string' || !brief.evidenceRequired.trim()) {
+    throw new Error('brief.evidenceRequired required');
+  }
+  if (board.tasks.some((t) => t && t.id === brief.id)) throw new Error(`duplicate task: ${brief.id}`);
+  const task = {
+    id: brief.id.trim(),
+    title: brief.title || brief.goal.trim(),
+    goal: brief.goal.trim(),
+    status: 'ready',
+    owner: null,
+    reviewer: brief.reviewer ? canonicalId(brief.reviewer) : null,
+    scope: brief.scope.map(canonicalScopeEntry),
+    acceptance: [...brief.acceptance],
+    evidenceRequired: brief.evidenceRequired.trim(),
+    verdicts: [],
+    history: [],
+  };
+  board.tasks.push(task);
+  appendLedger(board, { actor, action: 'brief', taskId: task.id, from: null, to: 'ready', now });
+  return task;
+}
+
+function submitVerdict(board, taskId, reviewerId, { verdict, evidence } = {}, now = Date.now()) {
+  requireWritableBoard(board, now);
+  const agent = requireAgent(board, reviewerId);
+  const reviewer = canonicalId(agent.id);
+  requirePermission(agent, 'verdict');
+  if (!['approve', 'request_changes', 'block'].includes(verdict)) {
+    throw new Error(`invalid verdict: ${verdict}`);
+  }
+  if (!evidence || typeof evidence !== 'string' || !evidence.trim()) {
+    throw new Error('review verdict requires non-empty evidence');
+  }
+  const task = board.tasks.find((t) => t && t.id === taskId);
+  if (!task) throw new Error(`unknown task: ${taskId}`);
+  if (task.status !== 'review') throw new Error(`task ${taskId} must be in review to submit verdict, got ${task.status}`);
+  if (canonicalId(task.owner) === reviewer) {
+    throw new Error(`self-review blocked: ${reviewer} owns ${taskId}`);
+  }
+  if (!Array.isArray(task.verdicts)) task.verdicts = [];
+  const entry = { at: new Date(now).toISOString(), by: reviewer, verdict, evidence: evidence.trim() };
+  task.verdicts.push(entry);
+  appendLedger(board, { actor: reviewer, action: 'review_verdict', taskId, from: task.status, to: verdict, note: evidence.trim(), now });
+  return entry;
+}
+
+function unblockTask(board, taskId, actorId, reason, now = Date.now()) {
+  requireWritableBoard(board, now);
+  const agent = requireAgent(board, actorId);
+  const actor = canonicalId(agent.id);
+  requirePermission(agent, 'unblock');
+  if (!reason || typeof reason !== 'string' || !reason.trim()) {
+    throw new Error('unblock requires a non-empty reason');
+  }
+  const task = board.tasks.find((t) => t && t.id === taskId);
+  if (!task) throw new Error(`unknown task: ${taskId}`);
+  if (task.status !== 'blocked') throw new Error(`task ${taskId} is ${task.status}, not blocked`);
+  task.status = 'ready';
+  task.owner = null;
+  task.leaseUntil = null;
+  task.blocker = null;
+  task.history = [...(Array.isArray(task.history) ? task.history : []), { at: new Date(now).toISOString(), by: actor, event: 'unblock', reason: reason.trim() }];
+  appendLedger(board, { actor, action: 'unblock', taskId, from: 'blocked', to: 'ready', note: reason.trim(), now });
+  return task;
+}
+
+function restoreBoardRevision(board, targetRevision, actorId, reason, now = Date.now()) {
+  requireBoard(board);
+  if (!validNow(now)) throw new Error('now must be a valid timestamp');
+  const agent = requireAgent(board, actorId);
+  const actor = canonicalId(agent.id);
+  requirePermission(agent, 'rollback');
+  if (!reason || typeof reason !== 'string' || !reason.trim()) throw new Error('rollback requires a non-empty reason');
+  const snap = board.snapshots && board.snapshots[targetRevision];
+  if (!snap || !Array.isArray(snap.tasks)) throw new Error(`snapshot for revision ${targetRevision} not found`);
+  const prevRev = board.version;
+  board.tasks = JSON.parse(JSON.stringify(snap.tasks));
+  board.version = targetRevision;
+  appendLedger(board, { actor, action: 'rollback', from: String(prevRev), to: String(targetRevision), note: reason.trim(), now });
+  return board;
+}
+
 module.exports = {
-  STATUSES, canonicalScopeEntry, scopeOverlap, leaseExpired, validateBoard, createBoardControl,
+  STATUSES, ROLE_PERMISSIONS, canonicalScopeEntry, scopeOverlap, leaseExpired, validateBoard, createBoardControl,
+  appendLedger, createTaskBrief, submitVerdict, unblockTask, restoreBoardRevision,
 };
